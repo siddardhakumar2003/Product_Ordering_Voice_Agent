@@ -1,0 +1,153 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  background: #f5f6f8;
+  color: #1a1a1a;
+}
+
+.app {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.app__header h1 {
+  font-size: 1.4rem;
+  margin-bottom: 4px;
+}
+
+.call-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+}
+
+.call-controls__buttons,
+.call-controls__text-turn {
+  display: flex;
+  gap: 8px;
+}
+
+.call-controls__text-turn input {
+  min-width: 320px;
+  padding: 6px 10px;
+}
+
+button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid #333;
+  background: #1a1a1a;
+  color: #fff;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.app__main {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.transcript-panel,
+.order-state-panel {
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.transcript-panel ul {
+  list-style: none;
+  padding: 0;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.turn {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.turn--retailer {
+  background: #eef2ff;
+}
+
+.turn--agent {
+  background: #f0fdf4;
+}
+
+.turn__tier {
+  font-size: 0.75rem;
+  color: #666;
+  margin-left: 6px;
+}
+
+.order-state-panel table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.order-state-panel th,
+.order-state-panel td {
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid #eee;
+}
+
+.order-state-panel__total {
+  font-weight: 600;
+  margin-top: 8px;
+}
+
+.escalation-banner {
+  background: #fff7e6;
+  border: 1px solid #f0c36d;
+  padding: 10px 14px;
+  border-radius: 6px;
+  margin-bottom: 12px;
+}
+
+.error-banner {
+  background: #fde8e8;
+  border: 1px solid #f08080;
+  padding: 10px 14px;
+  border-radius: 6px;
+  margin-bottom: 12px;
+}
+
+.latency-readout {
+  font-size: 0.85rem;
+  color: #555;
+  margin: 4px 0;
+}
+
+.latency-readout__breakdown {
+  color: #888;
+}
+
+button.mic-active {
+  background: #c0392b;
+  border-color: #c0392b;
+}
+
+.language-indicator {
+  font-size: 0.85rem;
+  color: #555;
+}

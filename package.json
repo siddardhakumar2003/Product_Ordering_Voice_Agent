@@ -1,0 +1,28 @@
+{
+  "name": "marico-telecalling-agent",
+  "version": "0.1.0",
+  "description": "AI-powered General Trade telecalling agent prototype",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "seed": "node scripts/seed-db.js",
+    "chat": "node scripts/chat.js",
+    "run-scenario": "node scripts/run-scenario.js",
+    "generate-training-data": "node scripts/generate-training-data.js",
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.0.0",
+    "better-sqlite3": "^11.5.0",
+    "dotenv": "^16.4.5",
+    "fastify": "^5.1.0",
+    "xlsx": "^0.18.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

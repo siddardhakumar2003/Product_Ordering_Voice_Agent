@@ -1,0 +1,106 @@
+import { z } from "zod";
+
+/**
+ * Domain row shapes (JSDoc only, no TypeScript) — mirror the SQLite schema in db.js.
+ *
+ * @typedef {Object} Retailer
+ * @property {string} retailerId
+ * @property {string} name
+ * @property {string} city
+ * @property {string} state
+ * @property {string} preferredLanguage
+ * @property {string} outletType
+ * @property {string} segment
+ * @property {string} distributorId
+ * @property {string} contactId
+ * @property {number} estimatedMonthlySalesInr
+ *
+ * @typedef {Object} Product
+ * @property {string} skuId
+ * @property {string} brand
+ * @property {string} productName
+ * @property {string} packSize
+ * @property {string} category
+ * @property {number} mrpInr
+ * @property {number} distributorBillingPriceInr
+ * @property {string} sellingUnit
+ * @property {number} moqUnits
+ *
+ * @typedef {Object} PurchaseRecord
+ * @property {string} transactionId
+ * @property {string} retailerId
+ * @property {string} skuId
+ * @property {string} orderDate
+ * @property {number} lastOrderQuantityUnits
+ * @property {number} previousOrderQuantityUnits
+ * @property {number} averageMonthlyQuantityUnits
+ * @property {number} daysSinceLastOrder
+ *
+ * @typedef {Object} StockInfo
+ * @property {string} distributorId
+ * @property {string} skuId
+ * @property {number} availableStockUnits
+ * @property {("Available"|"Low stock"|"Out of stock")} stockStatus
+ * @property {string} lastUpdated
+ */
+
+// ---- Order-state (shared, mutable per-call state) ----
+// zod is used purely for runtime validation/defaults here, never for static typing.
+
+export const OrderLine = z.object({
+  skuId: z.string(),
+  productName: z.string(),
+  quantityUnits: z.number().int().positive(),
+  sellingUnit: z.string(),
+  unitPriceInr: z.number().nonnegative(),
+  lineValueInr: z.number().nonnegative(),
+  status: z.enum(["proposed", "confirmed"]),
+});
+
+export const OrderState = z.object({
+  callId: z.string(),
+  retailerId: z.string().nullable().default(null),
+  distributorId: z.string().nullable().default(null),
+  language: z.string().default("hi"),
+  identityVerified: z.boolean().default(false),
+  lines: z.array(OrderLine).default([]),
+  crossSellOffered: z.array(z.string()).default([]),
+  pendingClarification: z.enum(["unit", "quantity", "sku"]).nullable().default(null),
+  confirmationRequested: z.boolean().default(false),
+  confirmed: z.boolean().default(false),
+  readbackHash: z.string().nullable().default(null),
+  // Set once create_order succeeds; blocks a second create_order for this call (e.g. a retailer
+  // repeating "yes, confirm" after already hearing success) from silently writing a duplicate order.
+  orderPlaced: z.boolean().default(false),
+  orderValueInr: z.number().default(0),
+  callback: z
+    .object({ window: z.string().optional(), reason: z.string().optional() })
+    .nullable()
+    .default(null),
+  escalation: z
+    .object({ reason: z.string().optional(), details: z.string().optional() })
+    .nullable()
+    .default(null),
+  turnCount: z.number().int().nonnegative().default(0),
+  consecutiveToolErrors: z.number().int().nonnegative().default(0),
+  lastModelTier: z.enum(["small", "large"]).nullable().default(null),
+  // Every SKU find_products has resolved so far THIS CALL (any turn), keyed by skuId — so a product
+  // pitched in an earlier turn (e.g. a reorder-due pitch) doesn't need re-resolving via find_products
+  // again later when the retailer finally accepts it; only state.history carries across turns by
+  // default, and that's plain text, not a structured skuId the model can rely on without re-looking up.
+  resolvedProducts: z
+    .record(z.string(), z.object({ skuId: z.string(), brand: z.string(), productName: z.string(), packSize: z.string() }))
+    .default({}),
+  // Full raw conversation, grouped by turn: history[i] is every message one retailer utterance
+  // produced (the user text, any assistant tool_calls + tool results, the final assistant reply) —
+  // not just a user/assistant text summary, so a SKU or fact the model resolved via a tool call
+  // several turns ago is still genuinely in context, not re-derived from scratch each time. Trimmed
+  // by whole turns (never mid-exchange) in turnLoop.js. Business facts still live in the fields
+  // above, never only here — this is conversational memory, not the source of truth.
+  history: z.array(z.array(z.any())).default([]),
+});
+
+/** @param {string} callId @param {string} [retailerId] */
+export function freshOrderState(callId, retailerId) {
+  return OrderState.parse({ callId, retailerId: retailerId ?? null });
+}
