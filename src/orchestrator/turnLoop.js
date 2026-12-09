@@ -108,7 +108,10 @@ export async function handleTurn(callId, utterance, detectedLanguage = null) {
     meta = { shortCircuit: "escalate_to_human" };
   } else {
     // Defense in depth: logged regardless of whether the model also calls log_complaint itself (CS06).
-    if (hasComplaintKeyword(text)) logComplaint(state.retailerId, callId, text);
+    // No model turn has happened yet this turn, so there's no model-written summary to use here —
+    // the raw triggering utterance is passed as the summary, with state attached so logComplaint can
+    // still ground it in the recent conversation for whoever follows up.
+    if (hasComplaintKeyword(text)) logComplaint(state.retailerId, callId, text, state);
 
     // CS15 identity gate: the retailer's affirmative answer to the opening identity check unlocks
     // purchase-history/recommendation tools for the rest of the call.

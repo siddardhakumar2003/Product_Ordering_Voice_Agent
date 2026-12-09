@@ -443,7 +443,7 @@ through `buildSystemPrompt()` into every turn:
   exhaustive and unambiguous rather than split across two different styles
   of phrasing.
 
-## Situation → Action catalog (`RULEBOOK`, all 29 rules)
+## Situation → Action catalog (`RULEBOOK`, all 30 rules)
 
 Numbers below match the rule numbers in the live prompt text exactly — "Rule
 14" in this doc is "14." in `prompts.js`, not a re-numbering.
@@ -492,6 +492,7 @@ of what counts.
 | 27 | Retailer corrects or contrasts something they just said | Use only the new/final value — never average, combine, or keep both |
 | 28 | You know the retailer's segment/sales/typical order value | Internal judgment data only — never state these numbers to the retailer |
 | 29 | Something stays unresolved after a genuine attempt | `log_complaint` / `escalate_to_human` / `request_callback` as fits — never keep guessing or stalling |
+| 30 | Calling `log_complaint` | Write `summary` as an actual summary for a human rep, in English regardless of call language — what happened, which order/product, what the retailer wants — never the retailer's raw words |
 
 Rules 20–22 resolve a design tension that would otherwise be ambiguous on
 its own: "confirmed" is a single boolean, but three different situations key

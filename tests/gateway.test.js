@@ -298,4 +298,32 @@ describe("callbacks, escalation, complaints", () => {
     const esc = logComplaint(state.retailerId, state.callId, "wrong quantity last time");
     expect(esc.reason).toBe("complaint");
   });
+
+  it("logComplaint also writes its own row in the complaints table", () => {
+    const state = newCall();
+    const esc = logComplaint(state.retailerId, state.callId, "wrong quantity last time");
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM complaints WHERE complaint_id = ?`).get(esc.complaintId);
+    expect(row.retailer_id).toBe(state.retailerId);
+    expect(row.details).toBe("wrong quantity last time");
+    expect(row.context).toBeNull();
+    expect(row.status).toBe("open");
+  });
+
+  it("logComplaint attaches recent conversation context when state.history is passed", () => {
+    const state = newCall();
+    state.history = [
+      [
+        { role: "user", content: "Pichli baar jo order bheja tha usme kuch items kam the" },
+        { role: "assistant", content: "Mujhe iske baare mein aur batayein, kaunse items kam the?" },
+      ],
+    ];
+    const esc = logComplaint(state.retailerId, state.callId, "Retailer says last order arrived short.", state);
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM complaints WHERE complaint_id = ?`).get(esc.complaintId);
+    expect(row.context).toContain("Retailer: Pichli baar jo order bheja tha usme kuch items kam the");
+    expect(row.context).toContain("Agent: Mujhe iske baare mein aur batayein");
+    const escRow = db.prepare(`SELECT * FROM escalations WHERE escalation_id = ?`).get(esc.escalationId);
+    expect(escRow.details).toContain("Recent conversation:");
+  });
 });

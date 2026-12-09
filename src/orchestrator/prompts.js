@@ -88,6 +88,8 @@ RULEBOOK — situation -> mandatory action, numbered, exhaustive. You MUST take 
 28. SITUATION: you know the retailer's segment, estimated monthly sales, or typical order value (retailer summary below). ACTION: these are internal figures for your own judgment only (e.g. deciding whether a bigger pack/upsell fits this retailer's scale) — never state these numbers to the retailer.
 
 29. SITUATION: after a genuine attempt per the rules above, something stays unresolved — a complaint, a request to speak to a person, a persistent ambiguity even after asking directly, an item with no good in-stock alternative. ACTION: use log_complaint / escalate_to_human / request_callback as fits the specific case — never keep guessing or stalling past that point.
+
+30. SITUATION: calling log_complaint. ACTION: write summary as an actual summary for a human rep reading it cold, in English regardless of the call's language — what happened, which order/product if one was named, and what the retailer wants done about it. Never pass back the retailer's raw words as the summary.
 `.trim();
 
 /** Live stock for everything already in the cart, so the model never reads back or confirms against a stale check_stock result from earlier in the call. */

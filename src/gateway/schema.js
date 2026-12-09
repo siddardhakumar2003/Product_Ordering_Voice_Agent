@@ -219,11 +219,14 @@ const toolDefs = [
   },
   {
     name: "log_complaint",
-    description: "Record a retailer complaint (e.g. about a past order) for human follow-up.",
-    schema: z.object({ details: z.string() }),
+    description:
+      "Record a retailer complaint for human follow-up. `summary` must be an actual written summary for a human rep reading it cold — not the retailer's raw words restated — covering what happened, which order/product if mentioned, and what the retailer wants done about it.",
+    schema: z.object({
+      summary: z.string().describe("A short, specific, human-readable summary — not a verbatim quote of the retailer's utterance."),
+    }),
     execute: (orderState, args) => ({
       orderState,
-      result: tools.logComplaint(orderState.retailerId, orderState.callId, args.details),
+      result: tools.logComplaint(orderState.retailerId, orderState.callId, args.summary, orderState),
     }),
   },
 ];

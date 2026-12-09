@@ -631,9 +631,63 @@ export function escalateToHuman(retailerId, callId, reason, details) {
   return { escalationId, callId, retailerId, reason, details: details ?? null, status: "pending" };
 }
 
-/** Reason is always fixed to "complaint" regardless of what the caller passes. */
-export function logComplaint(retailerId, callId, details) {
-  return escalateToHuman(retailerId, callId, "complaint", details);
+/**
+ * Plain-text excerpt of the last few turns (retailer/agent lines only, tool calls stripped) —
+ * grounding for a human rep reading a complaint summary, independent of whether the summary text
+ * itself came from the model or from a keyword match with no model turn at all. Null if there's
+ * no history yet (e.g. a complaint keyword on the very first turn of a call).
+ */
+function summarizeRecentTurns(history, maxTurns = 3) {
+  if (!Array.isArray(history) || history.length === 0) return null;
+  const lines = [];
+  for (const turn of history.slice(-maxTurns)) {
+    for (const msg of turn) {
+      if (msg.role === "user") lines.push(`Retailer: ${msg.content}`);
+      else if (msg.role === "assistant" && msg.content) lines.push(`Agent: ${msg.content}`);
+    }
+  }
+  return lines.length ? lines.join("\n") : null;
+}
+
+/**
+ * Registers the complaint in its own table (for complaint-specific reporting/follow-up) and
+ * still raises the existing human-escalation record (reason fixed to "complaint" regardless of
+ * what the caller passes) — the two are written together so neither can exist without the other.
+ *
+ * `summary` is meant to already be a human-readable summary (the model's own `log_complaint` call
+ * is asked to write one; the deterministic keyword prefilter in turnLoop.js has no model turn to
+ * draw one from, so it passes the raw triggering utterance instead) — either way, `state` (the
+ * live orderState, optional) attaches a short recent-conversation excerpt as grounding context, so
+ * a human rep always has more than a single out-of-context line to go on.
+ */
+export function logComplaint(retailerId, callId, summary, state) {
+  const db = getDb();
+  const complaintId = `CMP-${randomUUID()}`;
+  const context = summarizeRecentTurns(state?.history);
+  return db.transaction(() => {
+    db.prepare(
+      `INSERT INTO complaints (complaint_id, call_id, retailer_id, details, context, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(complaintId, callId, retailerId, summary, context, "open", new Date().toISOString());
+    const escalationDetails = context ? `${summary}\n\nRecent conversation:\n${context}` : summary;
+    const escalation = escalateToHuman(retailerId, callId, "complaint", escalationDetails);
+    return { ...escalation, complaintId, details: summary, context };
+  })();
+}
+
+/** All complaints logged for a retailer, most recent first — for human follow-up/reporting. */
+export function getComplaints(retailerId) {
+  const db = getDb();
+  return db
+    .prepare(`SELECT complaint_id, call_id, details, context, status, created_at FROM complaints WHERE retailer_id = ? ORDER BY created_at DESC`)
+    .all(retailerId)
+    .map((r) => ({
+      complaintId: r.complaint_id,
+      callId: r.call_id,
+      details: r.details,
+      context: r.context,
+      status: r.status,
+      createdAt: r.created_at,
+    }));
 }
 
 /** CS16: retailer asked not to be called again — a deterministic pre-check in turnLoop.js, never a model decision. */

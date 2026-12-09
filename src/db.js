@@ -21,6 +21,7 @@ export const SCHEMA_SQL = `
 DROP TABLE IF EXISTS order_lines;
 DROP TABLE IF EXISTS orders;
 DROP TABLE IF EXISTS callbacks;
+DROP TABLE IF EXISTS complaints;
 DROP TABLE IF EXISTS escalations;
 DROP TABLE IF EXISTS calls;
 DROP TABLE IF EXISTS retailer_preferred_brands;
@@ -150,4 +151,15 @@ CREATE TABLE escalations (
   status TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE complaints (
+  complaint_id TEXT PRIMARY KEY,
+  call_id TEXT NOT NULL REFERENCES calls(call_id),
+  retailer_id TEXT NOT NULL REFERENCES retailers(retailer_id),
+  details TEXT NOT NULL,
+  context TEXT,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX ix_complaints_retailer ON complaints(retailer_id);
 `;
