@@ -84,7 +84,7 @@ This is an infrastructure-scaling story, distinct from the feature-scaling
 RAG proposal below it — same underlying principle (the gateway/business-rule
 layer is the part that must never change), different axis.
 
-### Design pattern: one lightweight harness per active call, pooled against a small, stateless LLM layer
+### Design pattern: one lightweight harness per active call, pooled against a small, shared LLM key pool
 
 This is the core scaling idea everything below falls out of: the two things
 that actually need to scale here — the number of concurrent retailer calls,
@@ -120,14 +120,17 @@ stateless LLM request shape).
   which are short, low-round-trip calls, per the tier split below) is a
   much smaller number than "5 lakh simultaneous LLM sessions" would imply.
 - **Concretely**: N harness processes, scaled to concurrent-call volume,
-  all calling into the SAME small LLM client pool (`llmClient.js`'s
+  all calling into the SAME small, shared LLM key pool (`llmClient.js`'s
   `callGemini()` — today up to 3 Gemini API keys with sticky rotation on
   rate-limit; at volume, a larger key/endpoint pool behind the same
   rotation logic, or just the provider's own autoscaled fleet behind one
-  endpoint). That's the shape of a stateless microservice fan-in, not a
-  per-tenant connection model — growing LLM capacity is "point more harness
-  instances at the same, or a slightly larger, pool," with no change to
-  `llmClient.js`'s request shape at all.
+  endpoint). "Small" describes the pool of keys/endpoints, not the model —
+  both routing tiers call the exact same Gemini model today (see the LLM
+  client row in the module table above); there is no separate smaller/
+  cheaper model in play. That's the shape of a stateless microservice
+  fan-in, not a per-tenant connection model — growing LLM capacity is
+  "point more harness instances at the same, or a slightly larger, pool,"
+  with no change to `llmClient.js`'s request shape at all.
 
 The remaining bullets below are levers *within* this pattern — each one
 reduces how much LLM throughput a given call volume actually needs, on top
