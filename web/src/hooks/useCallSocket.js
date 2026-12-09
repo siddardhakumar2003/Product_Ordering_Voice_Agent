@@ -108,6 +108,13 @@ export function useCallSocket() {
             setEscalation(msg.reason);
             setStatus("ended");
             break;
+          // A business-logic event (do-not-call noted, escalated to a human, a forced
+          // escalation after a provider/tool failure) that does NOT end the call — the retailer
+          // may still have more to ask, and the connection only actually closes on call_ended
+          // (explicit end_call or a disconnect). Shows the same banner, keeps the call active.
+          case "notice":
+            setEscalation(msg.reason);
+            break;
           case "error":
             setError(msg.message);
             break;

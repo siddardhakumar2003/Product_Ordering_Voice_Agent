@@ -362,6 +362,7 @@ export function upsertOrderLine(orderState, skuId, quantityUnits, sellingUnit) {
         confirmed: false,
         confirmationRequested: false,
         readbackHash: null,
+        suggestionPending: false,
       },
     };
   }
@@ -402,6 +403,7 @@ export function upsertOrderLine(orderState, skuId, quantityUnits, sellingUnit) {
       confirmed: false,
       confirmationRequested: false,
       readbackHash: null,
+      suggestionPending: false,
     },
   };
 }
@@ -418,15 +420,71 @@ export function priceOrder(lines) {
 }
 
 const READBACK_TEMPLATES = {
-  en: (lines, total) => {
+  en: (lines, total, suggestion) => {
     const items = lines.map((l) => `${l.quantityUnits} ${l.sellingUnit} of ${l.productName}`).join(", ");
-    return `Let me confirm your order: ${items}. Total value is Rs ${total}. Shall I place this order?`;
+    // packSize is named explicitly (not just sellingUnit, which is often a generic "piece" shared
+    // by every pack-size sibling of a product) — several catalog products only differ by pack size
+    // (Livon Serum 50 ml/100 ml, Saffola Gold 1 litre/5 litre pack), so naming it here is the only
+    // way the retailer's reply, and resolve_order_items itself, can land on the one SKU meant.
+    const suggestionClause = suggestion
+      ? ` By the way, would you also like to add ${suggestion.suggestedQuantityUnits} ${suggestion.sellingUnit} of ${suggestion.productName} (${suggestion.packSize})?`
+      : "";
+    return `Let me confirm your order: ${items}. Total value is Rs ${total}.${suggestionClause} Shall I place this order?`;
   },
-  hi: (lines, total) => {
+  hi: (lines, total, suggestion) => {
     const items = lines.map((l) => `${l.productName} ke ${l.quantityUnits} ${l.sellingUnit}`).join(", ");
-    return `Aapka order confirm kar loon: ${items}. Total value Rs ${total} hai. Kya main order place kar doon?`;
+    const suggestionClause = suggestion
+      ? ` Waise agar chahein to iske saath ${suggestion.productName} (${suggestion.packSize}) ke ${suggestion.suggestedQuantityUnits} ${suggestion.sellingUnit} bhi add kar sakte hain.`
+      : "";
+    return `Aapka order confirm kar loon: ${items}. Total value Rs ${total} hai.${suggestionClause} Kya main order place kar doon?`;
   },
 };
+
+// Deliberately duplicates part of the business-given weighting the plan originally sketched for
+// this (3x the cross-sell hint, 2x preferred brand, 1x the rest) — ranking is normally the LLM's
+// judgment call (get_recommendation_candidates/offer_recommendations), but the readback-embedded
+// suggestion below must never be empty just because the model forgot to pitch anything, so this is
+// the deterministic floor under that judgment call, not a replacement for it.
+function scoreCandidate(c) {
+  return (c.matchesCrossSellHint ? 3 : 0) + (c.isPreferredBrand ? 2 : 0) + (c.isDueForReplenishment ? 1 : 0) + (c.isCategoryComplementOfContext ? 1 : 0) + (c.isUpsellSiblingOfContext ? 1 : 0) + (c.isOftenCoPurchasedWithContext ? 1 : 0);
+}
+
+/**
+ * A recommendation worth folding into the readback, in priority order:
+ *  1. The model's own offer_recommendations pick (crossSellOffered) that isn't in the cart yet —
+ *     checked unconditionally, every call, until it's actually resolved (added, or the call ends).
+ *  2. Otherwise, the single highest-signal candidate computed deterministically right here — so
+ *     the first order summary always carries a recommendation based on real signals, never only
+ *     when the model happened to call offer_recommendations itself. Gated to once per call
+ *     (suggestionOfferedOnce) so a retailer who didn't take it doesn't get a SECOND, different
+ *     auto-pick on a later re-readback — "suggest once," not "suggest every readback."
+ * Returns null if genuinely nothing scores above zero — "nothing fits" stays a valid outcome.
+ */
+function pendingRecommendationSuggestion(orderState) {
+  const pendingSkuId = [...orderState.crossSellOffered].reverse().find((skuId) => !orderState.lines.some((l) => l.skuId === skuId));
+  const db = getDb();
+  // packSize travels alongside productName/sellingUnit because it's the ONLY field that actually
+  // disambiguates several catalog products (Livon Serum 50 ml vs 100 ml, Saffola Gold 1 litre vs 5
+  // litre both share sellingUnit "piece"/"pack") — a suggestion that names only the product, not
+  // which pack, leaves the retailer unable to say yes to a SPECIFIC item, and resolve_order_items
+  // then can't resolve it either (same ambiguity, just moved one step later into a stuck loop).
+  if (pendingSkuId) {
+    const product = getProduct(db, pendingSkuId);
+    return {
+      productName: product.product_name,
+      packSize: product.pack_size,
+      sellingUnit: product.selling_unit,
+      suggestedQuantityUnits: suggestQuantity(orderState.retailerId, pendingSkuId),
+    };
+  }
+
+  if (orderState.suggestionOfferedOnce || orderState.lines.length === 0) return null;
+  const pool = getCandidates(orderState.retailerId, null, orderState.lines.map((l) => l.skuId));
+  if (!pool?.candidates?.length) return null;
+  const best = pool.candidates.reduce((top, c) => (scoreCandidate(c) > scoreCandidate(top) ? c : top));
+  if (scoreCandidate(best) <= 0) return null;
+  return { productName: best.productName, packSize: best.packSize, sellingUnit: best.sellingUnit, suggestedQuantityUnits: best.suggestedQuantityUnits };
+}
 
 /**
  * Deterministic for Hindi/English (never an LLM completion for the highest-stakes
@@ -438,7 +496,11 @@ export function generateReadback(orderState) {
   const priced = priceOrder(orderState.lines);
   const readbackHash = hashLines(orderState.lines);
   const template = READBACK_TEMPLATES[orderState.language];
-  const text = template ? template(priced.lines, priced.orderValueInr) : null;
+  // Folded into the SAME sentence as the summary/confirmation-ask, not a separate exchange before or
+  // after it — a validated-but-not-yet-added recommendation is worth one quick nudge right here,
+  // where the retailer is already deciding what to confirm, rather than its own back-and-forth.
+  const suggestion = orderState.orderPlaced ? null : pendingRecommendationSuggestion(orderState);
+  const text = template ? template(priced.lines, priced.orderValueInr, suggestion) : null;
 
   // Once create_order has actually succeeded this call, these lines are a placed order, not a
   // pending one — a stray/redundant generate_readback call after that point (the model re-calling
@@ -450,14 +512,17 @@ export function generateReadback(orderState) {
   if (orderState.orderPlaced) {
     return {
       text,
-      facts: { lines: priced.lines, orderValueInr: priced.orderValueInr },
+      facts: { lines: priced.lines, orderValueInr: priced.orderValueInr, suggestion },
       orderState: { ...orderState, lines: priced.lines, orderValueInr: priced.orderValueInr },
     };
   }
 
   return {
     text,
-    facts: { lines: priced.lines, orderValueInr: priced.orderValueInr },
+    // suggestion travels in facts too (not just baked into `text`) so a language without a
+    // hand-written template still gets it: the model phrases facts into prose for those, and
+    // suggestion is just as much a "given fact to restate," never invent" as lines/orderValueInr.
+    facts: { lines: priced.lines, orderValueInr: priced.orderValueInr, suggestion },
     orderState: {
       ...orderState,
       lines: priced.lines,
@@ -465,6 +530,11 @@ export function generateReadback(orderState) {
       confirmationRequested: true,
       confirmed: false,
       readbackHash,
+      // Recomputed fresh every call (never OR'd with the previous value) — whether THIS readback,
+      // the one about to be read out, bundled a suggestion into its confirmation question is exactly
+      // what turnLoop.js's deterministic yes/no gate needs to know for THIS pending reply.
+      suggestionPending: !!suggestion,
+      suggestionOfferedOnce: orderState.suggestionOfferedOnce || !!suggestion,
     },
   };
 }
@@ -496,17 +566,27 @@ export function createOrder(orderState) {
 
   const orderId = `O-${randomUUID()}`;
   const createdAt = new Date().toISOString();
-  db.prepare(
+  const insOrder = db.prepare(
     `INSERT INTO orders (order_id, call_id, retailer_id, distributor_id, order_value_inr, confirmation_status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(orderId, orderState.callId, orderState.retailerId, orderState.distributorId, orderState.orderValueInr, "confirmed", createdAt);
-
+  );
   const insLine = db.prepare(
     `INSERT INTO order_lines (order_id, sku_id, quantity_units, unit_price_inr, line_value_inr) VALUES (?, ?, ?, ?, ?)`
   );
-  for (const line of orderState.lines) {
-    insLine.run(orderId, line.skuId, line.quantityUnits, line.unitPriceInr, line.lineValueInr);
-  }
+  // Without this, available_stock_units never reflects orders already placed this session, so a
+  // second call for the same low-stock SKU would pass the exact same stock check the first call
+  // just passed and oversell it (CS13 depends on stock actually running down, not staying static).
+  const decStock = db.prepare(
+    `UPDATE distributor_inventory SET available_stock_units = available_stock_units - ?, last_updated = ?
+     WHERE distributor_id = ? AND sku_id = ?`
+  );
+  db.transaction(() => {
+    insOrder.run(orderId, orderState.callId, orderState.retailerId, orderState.distributorId, orderState.orderValueInr, "confirmed", createdAt);
+    for (const line of orderState.lines) {
+      insLine.run(orderId, line.skuId, line.quantityUnits, line.unitPriceInr, line.lineValueInr);
+      decStock.run(line.quantityUnits, createdAt, orderState.distributorId, line.skuId);
+    }
+  })();
 
   return {
     orderId,

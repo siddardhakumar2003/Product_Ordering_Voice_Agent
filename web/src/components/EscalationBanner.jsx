@@ -1,7 +1,7 @@
 const MESSAGES = {
-  do_not_call: "Retailer asked not to be called again — do-not-call flag recorded.",
-  escalate_to_human: "Call handed off to a human sales representative.",
-  forced_escalation: "Call escalated after repeated issues the agent couldn't resolve.",
+  do_not_call: "Retailer asked not to be called again — do-not-call flag recorded. Call stays open.",
+  escalate_to_human: "A human sales representative has been notified. Call stays open.",
+  forced_escalation: "Escalated to a human after an issue the agent couldn't resolve. Call stays open.",
   ended_by_user: "Call ended.",
   disconnected: "Connection lost.",
 };

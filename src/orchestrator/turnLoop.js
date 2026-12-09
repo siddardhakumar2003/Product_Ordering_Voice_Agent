@@ -22,11 +22,12 @@ import { getDb } from "../db.js";
 // text, any tool_calls/tool-result exchange, final assistant text), so trimming drops whole turns
 // and never leaves a dangling tool_calls/tool-result pair.
 //
-// TEMPORARY: user explicitly asked to pass the full conversation history, uncapped, for now (we're
-// running Gemini-only — see GEMINI_ONLY in llmClient.js — so Groq's 8000-token-per-request ceiling
-// that motivated capping this at 4 doesn't apply right now). Infinity means .slice(-Infinity) is a
-// no-op. Revert to a real cap (was 4, originally 8) once back on Groq, or history growth will start
-// hitting Gemini's own limits on a long call.
+// TEMPORARY: user explicitly asked to pass the full conversation history, uncapped, for now. Groq
+// (the original reason for capping this at 4) is gone from the codebase entirely — Gemini is the
+// sole LLM provider (see llmClient.js) — but leaving this uncapped is still a latent risk on a long
+// call: history keeps growing every turn, and Gemini has its own per-request input-size limits.
+// Infinity means .slice(-Infinity) is a no-op. Revisit with a real cap if a long call's history
+// ever actually hits that ceiling.
 const MAX_HISTORY_TURNS = Infinity;
 
 /** Preferred_Language values the data actually uses that we have hand-written readback templates for; others pass through by name per the plan's language-coverage note. */
@@ -121,13 +122,25 @@ export async function handleTurn(callId, utterance, detectedLanguage = null) {
     if (state.confirmationRequested && !state.confirmed) {
       if (isAffirmative(text)) {
         state.confirmed = true;
-        // What happens next is ALSO deterministic — Rule 20 leaves the model no judgment call
-        // ("call create_order NOW... don't wait for anything else first"), so place the order
-        // directly here and skip the model round-trip for this turn entirely. This is the actual
-        // fix for the failure mode the last two bugs were patching around the edges of: the model
-        // not reliably calling create_order right away, or looping on generate_readback afterward
-        // instead of reporting the success (tools.js/llmClient.js). Removing the model from this
-        // one step removes that whole failure class instead of chasing more symptoms of it.
+        // isAffirmative only matches a PURE yes/no utterance (isPureUtterance) — nothing else mixed
+        // in. That rules out the one case that would make this genuinely ambiguous even when
+        // suggestionPending is true (the readback's confirmation question bundled in a recommendation
+        // nudge, Rule 18): a retailer who actually means "yes, add the suggested item" would have to
+        // NAME it ("haan Saffola Gold bhi daal do") to say so, which isn't a pure utterance and never
+        // reaches this branch at all (it falls through to the model below, Rule 18a). So a bare
+        // "yes"/"haan"/"ha ji" here — with nothing else said — unambiguously answers the one
+        // question actually asked last: shall I place this order. Treating it as anything other than
+        // immediate confirmation was the live bug this comment replaces: suggestionPending used to
+        // skip straight to the model instead, which then just re-read the same readback turn after
+        // turn on every later plain "yes" instead of ever calling create_order.
+        //
+        // What happens next is ALSO deterministic — Rule 20 leaves the model no judgment call ("call
+        // create_order NOW... don't wait for anything else first"), so place the order directly here
+        // and skip the model round-trip for this turn entirely. This is the actual fix for the
+        // failure mode the last two bugs were patching around the edges of: the model not reliably
+        // calling create_order right away, or looping on generate_readback afterward instead of
+        // reporting the success (tools.js/llmClient.js). Removing the model from this one step
+        // removes that whole failure class instead of chasing more symptoms of it.
         let orderResult;
         try {
           orderResult = createOrder(state);

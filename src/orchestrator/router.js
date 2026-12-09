@@ -14,12 +14,63 @@
 // bug, not just a routing nicety. isPureUtterance consumes the WHOLE message as a sequence of known
 // phrases/filler words (longest-match first, so compounds like "confirm kar dijiye" still match) and
 // only returns true if nothing unrecognized is left over.
-const AFFIRMATIVE_PHRASES = ["yes", "yeah", "yep", "yup", "haan", "haanji", "ha ji", "ji haan", "ha", "haa", "bilkul", "sahi hai", "ji", "ok", "okay", "theek hai", "sure", "confirm", "place", "kar do", "kar dijiye", "place kar do"];
+// Covers all 10 Preferred_Language values in the data (Retailer_Master), not just Hindi/English —
+// a retailer confirming in their own language deserves the same deterministic shortcut (CS17) as
+// one confirming in Hindi/English. Romanized AND native-script forms are both listed since STT
+// output script isn't guaranteed and the text-box fallback has only ever been tested Romanized.
+const AFFIRMATIVE_PHRASES = [
+  // English
+  "yes", "yeah", "yep", "yup", "ok", "okay", "sure", "confirm", "place",
+  // Hindi
+  "haan", "haanji", "ha ji", "ji haan", "ha", "haa", "bilkul", "sahi hai", "ji", "theek hai", "kar do", "kar dijiye", "place kar do",
+  "हाँ", "हां", "जी हाँ", "ठीक है",
+  // Gujarati
+  "haa", "saru", "saaru", "હા", "સારું",
+  // Marathi
+  "ho", "theek ahe", "chalel", "हो", "ठीक आहे", "चालेल",
+  // Tamil
+  "aam", "aama", "seri", "ஆம்", "சரி",
+  // Telugu
+  "avunu", "sare", "అవును", "సరే",
+  // Kannada
+  "howdu", "sari", "ಹೌದು", "ಸರಿ",
+  // Malayalam
+  "athe", "sheri", "അതെ", "ശരി",
+  // Bengali
+  "hyan", "thik ache", "হ্যাঁ", "ঠিক আছে",
+  // Odia
+  "han", "ହଁ",
+  // Assamese
+  "hoi", "hôy", "হয়",
+];
 // "kar do"/"kar dijiye" ("please do it") are generic action-completers, not polarity-specific on
 // their own — "cancel kar do" ("please cancel") is a pure negative despite containing them, so they're
 // allowed to trail either list. isAffirmative is always checked first wherever both are consulted
 // (turnLoop.js, router.js), so "kar do" alone still resolves as affirmative, not negative.
-const NEGATIVE_PHRASES = ["no", "nahi", "nahin", "nope", "cancel", "mat karo", "kar do", "kar dijiye"];
+const NEGATIVE_PHRASES = [
+  // English
+  "no", "nope", "cancel",
+  // Hindi
+  "nahi", "nahin", "mat karo", "kar do", "kar dijiye", "नहीं", "रद्द करो",
+  // Gujarati
+  "na", "nathi", "ના", "નથી",
+  // Marathi
+  "nako", "नाही", "नको",
+  // Tamil
+  "illai", "ille", "இல்லை",
+  // Telugu
+  "kaadu", "ledu", "కాదు", "లేదు",
+  // Kannada
+  "illa", "ಇಲ್ಲ",
+  // Malayalam
+  "alla", "അല്ല", "ഇല്ല",
+  // Bengali
+  "না",
+  // Odia
+  "ନା",
+  // Assamese
+  "nohoy", "নহয়",
+];
 const FILLER_WORDS = new Set(["ji", "please", "sir"]);
 
 function isPureUtterance(text, phrases) {
@@ -101,6 +152,11 @@ export function classifyTurn(orderState, utterance, detectedLanguage = null) {
   if (hasHumanRequestKeyword(text)) return "large"; // CS10 (turnLoop short-circuits this before routing too)
   if (orderState.lines.length >= 2) return "large"; // multi-SKU in play
   if (orderState.crossSellOffered.length > 0 && !orderState.confirmationRequested) return "large"; // mid cross-sell decision
+  // suggestionPending means the pending readback's confirmation question was bundled with a
+  // recommendation nudge (CS14/Rule 18a) — a bare yes/no is genuinely ambiguous there (add it?
+  // confirm as-is? both?), so this is exactly the judgment call the small-tier whitelist below
+  // must never catch, even though the text itself looks like a plain affirmative/negative.
+  if (orderState.suggestionPending) return "large";
   if (orderState.consecutiveToolErrors > 0) return "large";
   if (orderState.pendingClarification) return "large";
 

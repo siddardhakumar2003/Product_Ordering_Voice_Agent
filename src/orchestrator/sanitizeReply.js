@@ -6,11 +6,12 @@
  * asterisks still in it. Applied once, here, so every caller (voice, text
  * fallback, chat.js) gets the same clean text without re-implementing this.
  *
- * Also strips ordinary sentence punctuation (periods, commas, quotes, dashes,
- * etc.) — this text goes straight into TTS, which doesn't need written
- * punctuation to pace speech and can otherwise read a stray symbol aloud
- * literally. Digits keep a "." or "," directly between them (850.50, 1,000)
- * since that's a real decimal/thousands separator, not sentence punctuation.
+ * Also strips symbols that are genuinely unnecessary for a spoken reply (stray
+ * markdown leftovers, quotes, brackets, currency/typographic symbols, a dash
+ * not attached to a digit) — but keeps ordinary sentence punctuation (. , ? !
+ * : and the Hindi danda ।), since that's what actually paces TTS speech and
+ * makes the plain-text transcript readable; stripping it was removing
+ * something required, not something unnecessary.
  */
 export function sanitizeReply(text) {
   if (!text) return text;
@@ -25,8 +26,7 @@ export function sanitizeReply(text) {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // [text](url) -> text
     .replace(/^\s*[-*]\s+/gm, "") // leading "- " / "* " list markers
     .replace(/[*_`#]/g, "") // anything left over (unpaired markers) — never show a stray symbol
-    .replace(/(?<!\d)[.,]|[.,](?!\d)/g, "") // sentence periods/commas, but not a "." or "," with digits on BOTH sides (decimal point / thousands separator)
-    .replace(/[!?;:'"()[\]{}~^_<>|।@$%&\\/]|[-–—](?!\d)/g, "") // everything else TTS doesn't need; keeps a "-" directly before a digit (e.g. negative/range use)
+    .replace(/[;'"()[\]{}~^<>|@$%&\\/]|[-–—](?!\d)/g, "") // genuinely unnecessary: quotes/brackets/currency-ish symbols, keeps "-" directly before a digit (negative/range use)
     .replace(/[ \t]{2,}/g, " ")
     .trim();
 }

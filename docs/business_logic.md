@@ -54,6 +54,22 @@ picks then go through a second gate, `offer_recommendations`, covered under
 cross-sell below — it can propose, but code decides what actually counts
 as offered.
 
+**A deterministic floor under the model's judgment, not a replacement for
+it**: `pendingRecommendationSuggestion()` (`src/gateway/tools.js`) computes
+its own weighted-sum top candidate (3× the explicit cross-sell hint, 2×
+preferred-brand affinity, 1× each of replenishment-due/category-complement/
+upsell-sibling/co-purchase) and folds it into the very first
+`generate_readback` of a call if the model never pitched anything itself —
+so a first order summary always carries a real, signal-based nudge rather
+than silently skipping the opportunity because the model didn't act on
+Rule 19. This is a genuine fallback, not a pre-ranking: if the model *did*
+already run `offer_recommendations`, its accepted pick is used instead; the
+formula only fires when there's otherwise nothing. It also carries the
+candidate's `packSize`, not just `sellingUnit` — needed because several
+SKUs in the catalogue share a generic selling unit (e.g. "piece") across
+different pack sizes, so pack size is the only thing that actually
+disambiguates which variant is being suggested.
+
 **Roadmap idea, not built**: this ranking is currently done by whichever
 conversational tier is already handling the turn, which means it shares that
 turn's tool-call round-trip budget. A separate model dedicated to
@@ -134,10 +150,10 @@ const MAX_TOOL_ROUNDTRIPS = 14;
 ```
 
 This was raised from an original value of 8 after live testing this session
-showed it wasn't enough headroom: Groq's large-tier model
-(`openai/gpt-oss-120b`) was repeatedly observed re-verifying facts it
-already had — e.g. calling `find_products` for the same query five or more
-times in one turn — even with an explicit prompt rule against it. At 8
+showed it wasn't enough headroom: the large-tier model was repeatedly
+observed re-verifying facts it already had — e.g. calling `find_products`
+for the same query five or more times in one turn — even with an explicit
+prompt rule against it. At 8
 rounds, that alone could exhaust the budget on a turn that should have
 taken 4 rounds to complete, forcing an unnecessary escalation on an
 otherwise perfectly answerable request. 14 gives enough headroom to absorb
@@ -188,10 +204,10 @@ find_products -> check_stock -> validate_quantity -> upsert_order_line
 6 logically-distinct steps (was 5 before `get_recommendations` split into
 two tools — see "What products to recommend" above), or 7 if that same turn
 also ends with the retailer confirming (`generate_readback` on top). The
-dominant risk isn't this count by itself — it's what happens if Groq's
-redundancy quirk fires on *several* of these tool types in the same turn
-rather than just one, which could plausibly push a single turn into the
-10-12 round range, uncomfortably close to the cap.
+dominant risk isn't this count by itself — it's what happens if the
+model's redundancy quirk fires on *several* of these tool types in the same
+turn rather than just one, which could plausibly push a single turn into
+the 10-12 round range, uncomfortably close to the cap.
 
 What keeps the stakes of this low: exceeding the budget doesn't fail
 silently or produce a wrong answer — it triggers `forcedEscalation`, which
@@ -217,11 +233,12 @@ response, rather than issuing them one at a time — is as real a cost
 lever at volume as the small/large tier split itself; see the scaling
 roadmap for where this is tracked.
 
-## The two ways a turn can fail — both end the call
+## The two ways a turn can fail — neither ends the call anymore
 
-**1. Both providers are down.** If Groq fails and Gemini (the fallback)
-also fails or has no key configured, the whole `try` block around the loop
-catches that and returns immediately:
+**1. Every configured Gemini key is exhausted or down.** `callGemini()`
+(`src/orchestrator/llmClient.js`) walks the key pool, retrying/rotating per
+the rules above; if it runs out of keys the whole `try` block around the
+loop catches that and returns immediately:
 
 > "I'm having a little trouble connecting right now — let me get a
 > colleague to call you back shortly."
@@ -239,9 +256,15 @@ a dead provider or loop forever without resolution.
 
 ## What forcedEscalation actually does downstream
 
-In `src/voice/wsHandler.js:49-54`, a `forcedEscalation: true` turn ends the
-call outright: `endCall(callId, "forced_escalation")` updates the `calls`
-table's `status` column, and a `call_ended` event is sent to the frontend.
+`forcedEscalation: true` used to end the call outright
+(`endCall()`/`call_ended`) — that was changed this session: a system-side
+failure escalating to a human is a business event, not the retailer saying
+they're done talking, so it no longer severs the connection.
+`src/voice/wsHandler.js` now sends it as a non-terminal `notice` instead —
+the frontend shows the same `EscalationBanner`, but `callId` stays live and
+the retailer can keep asking questions (or the call just ends normally,
+later, the same way any other call does: an explicit `end_call` or a real
+disconnect).
 
 Both failure branches in `runTurn()` also call `escalateToHuman()` directly
 (`src/orchestrator/llmClient.js`) before returning, writing an actual
@@ -285,7 +308,20 @@ immediately with a fixed reply, also bypassing the LLM entirely.
 The narrowest, most safety-critical branch in the system, and the only one
 of the seven where the "yes" case is now handled exactly as strictly as the
 "no" case. Both are checked only when `confirmationRequested && !confirmed`
-(`turnLoop.js`), using `isAffirmative()`/`isNegative()` (`router.js`).
+(`turnLoop.js`), using `isAffirmative()`/`isNegative()` (`router.js`), whose
+phrase lists now cover all 10 preferred languages in the data (native
+script where the language has one and a confident romanized form —
+"haan"/"ha ji", "sari", "kardo", "ہاں", "ହଁ", "হয়", etc. — plus the
+negatives for each). Both helpers go through `isPureUtterance()`: the
+*entire* trimmed reply must decompose into known affirmative/negative
+tokens and filler words with nothing left over — a substring match isn't
+enough. That's deliberate, not incidental: it's what keeps this branch safe
+to fire even on a turn whose readback also carried a folded-in
+recommendation nudge (see "A deterministic floor..." above) — accepting
+that nudge by naming it ("haan, Saffola Gold bhi daal do") can never be a
+*pure* utterance, so it already falls through to the model's judgment
+instead of this shortcut; only a bare, unqualified yes/no ever reaches this
+branch, where there is genuinely nothing left to be ambiguous about.
 
 - **"No"**: the code — not the model — clears `confirmationRequested` and
   invalidates `readbackHash`, forcing a fresh `generate_readback` before
@@ -312,6 +348,16 @@ success). Removing the model from this one step removes that entire failure
 class rather than patching around more of its symptoms. The model never gets
 to decide "the retailer said yes" OR "what happens next" — the code decides
 both, deterministically, in one place.
+
+**`createOrder()` also decrements stock, not just validates against it.**
+Earlier in the build it re-checked `distributor_inventory.available_stock_units`
+against every line but never wrote the decrement back — so stock could stay
+static across a whole session's worth of confirmed orders. Fixed: the order
+write and the stock decrement now happen inside one `db.transaction()`
+(`src/gateway/tools.js`), so a confirmed order both records itself and
+genuinely reduces what the next call's `check_stock`/`validate_quantity`
+sees — closing the loop between "the order was placed" and "the DB reflects
+it," which otherwise look identical from the reply text alone.
 
 ## 4. Declining the order outright (CS09/CS19) — tier-forcing only
 

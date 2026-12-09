@@ -72,6 +72,19 @@ export const OrderState = z.object({
   // populates crossSellOffered at all — this flag is what tells a real attempt apart from no
   // attempt, which generate_readback's gate (below) needs to enforce the mandatory pre-readback check.
   crossSellAttempted: z.boolean().default(false),
+  // Whether the readback CURRENTLY awaiting a yes/no (confirmationRequested) embedded a
+  // recommendation suggestion — recomputed fresh by every generateReadback call, never carried over
+  // stale, since a later re-readback this call (e.g. after a cart change) may or may not still have
+  // one. turnLoop.js's deterministic yes/no shortcut checks this: a plain "yes"/"no" is genuinely
+  // ambiguous when a suggestion was bundled into the same question (confirm the order? / add this
+  // too?), so that one reply needs the model's judgment instead of the deterministic gate.
+  suggestionPending: z.boolean().default(false),
+  // Permanent for the rest of the call once a suggestion has been surfaced once, so the
+  // auto-computed fallback (see tools.js's pendingRecommendationSuggestion) never offers a SECOND,
+  // different item on a later readback — "suggest once" per instruction, not once per readback.
+  // Does not gate re-mentioning the model's own still-pending offer_recommendations pick (that one
+  // is deliberately unconditional until resolved), only the deterministic auto-pick fallback.
+  suggestionOfferedOnce: z.boolean().default(false),
   pendingClarification: z.enum(["unit", "quantity", "sku"]).nullable().default(null),
   confirmationRequested: z.boolean().default(false),
   confirmed: z.boolean().default(false),

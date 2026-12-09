@@ -14,7 +14,14 @@ import { pcm16ToWav, splitIntoSentences } from "./audioUtils.js";
 import { transcribeWithFallback, synthesizeWithFallback } from "./speech.js";
 import { toSarvamLanguageCode, fromSarvamLanguageCode } from "./languageCodes.js";
 
-const TERMINAL_SHORT_CIRCUITS = new Set(["do_not_call", "escalate_to_human"]);
+// None of these end the call by themselves anymore — a do-not-call flag, a human-escalation
+// record, or a forced-escalation (provider down / stuck tool loop) are all business-logic side
+// effects (already written to the DB by turnLoop.js/llmClient.js before this ever runs), not the
+// retailer saying they're done talking. The connection only actually closes on an explicit
+// end_call message or the socket itself disconnecting — right up until then the retailer can keep
+// asking questions, same as any other turn. These reasons still reach the frontend as a "notice"
+// so it can show the EscalationBanner without disabling the call.
+const NOTICE_SHORT_CIRCUITS = new Set(["do_not_call", "escalate_to_human"]);
 
 export function registerCallWs(app) {
   app.get("/ws/call", { websocket: true }, (socket, req) => {
@@ -46,11 +53,8 @@ export function registerCallWs(app) {
 
       send({ type: "latency", totalMs: (sttMs ?? 0) + llmMs + (ttsMs ?? 0), sttMs, llmMs, ttsMs });
 
-      if (result.forcedEscalation || TERMINAL_SHORT_CIRCUITS.has(result.shortCircuit)) {
-        const endedCallId = callId;
-        callId = null;
-        endCall(endedCallId, result.shortCircuit ?? "forced_escalation");
-        send({ type: "call_ended", reason: result.shortCircuit ?? "forced_escalation" });
+      if (result.forcedEscalation || NOTICE_SHORT_CIRCUITS.has(result.shortCircuit)) {
+        send({ type: "notice", reason: result.forcedEscalation ? "forced_escalation" : result.shortCircuit });
       }
     }
 

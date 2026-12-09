@@ -10,17 +10,17 @@ deliberate exception is a single, optional, offline Kaggle notebook (Section
 | Module | What it does | Tech | Where |
 |---|---|---|---|
 | **Data layer** | One-time ETL from the given Excel workbook into normalized SQLite tables (retailers, products, purchase history, distributor inventory, preferences, call scenarios) plus runtime tables (calls, orders, order_lines, callbacks, escalations) | `better-sqlite3` (synchronous SQLite), `xlsx` (SheetJS, seed-time only) | `scripts/seed-db.js`, `src/db.js` |
-| **Gateway / business rules** | The only layer allowed to touch the DB on the model's behalf; re-validates every write independently of model intent (stock, MOQ, unit match, pricing, the confirmation gate, and — enforced here rather than left purely to the prompt — the mandatory pre-readback cross-sell/upsell attempt, which `generate_readback` refuses to skip past) | Plain JS functions, `zod` for runtime schema validation | `src/gateway/tools.js`, `src/gateway/validators.js`, `src/gateway/schema.js` |
+| **Gateway / business rules** | The only layer allowed to touch the DB on the model's behalf; re-validates every write independently of model intent (stock, MOQ, unit match, pricing, the confirmation gate, and — enforced here rather than left purely to the prompt — the mandatory pre-readback cross-sell/upsell attempt, which `generate_readback` refuses to skip past). `create_order` also decrements `distributor_inventory.available_stock_units` atomically alongside the order write, so stock genuinely runs down across calls instead of staying static | Plain JS functions, `zod` for runtime schema validation | `src/gateway/tools.js`, `src/gateway/validators.js`, `src/gateway/schema.js` |
 | **Tool schemas for the LLM** | One zod schema per tool doubles as the JSON-schema the LLM's function-calling sees, via `zod.toJSONSchema()` — the shape the model is told to call with and the shape the gateway validates can never drift apart | `zod` | `src/gateway/schema.js` |
-| **Recommendation / cross-sell / upsell engine** | Computes raw, explainable signals per in-stock candidate (purchase history, popularity, co-purchase, upsell-sibling, the business-given cross-sell hint, preferred-brand affinity) — the ranking judgment itself is the LLM's, via `get_recommendation_candidates`/`offer_recommendations` (below) | Plain JS + raw SQL aggregation queries | `src/recommendation/engine.js` |
-| **Orchestrator / turn loop** | Per-utterance entry point: deterministic pre-checks (DNC, human-request, complaint-prefilter, identity gate, confirmation gate) run in code before any model call. The confirmation gate is more than a state flip: on a plain "yes" to a pending readback, it calls `create_order` **directly** and replies with a fixed success message — the model is never invoked for that turn on the happy path, only as a fallback if `create_order` itself throws (e.g. stock drift) | Plain JS | `src/orchestrator/turnLoop.js`, `src/orchestrator/state.js` |
-| **Router** | Small-vs-large tier classification and hard escalation triggers — a whitelist of recognizably-easy turn shapes; everything else defaults to the careful tier | Plain JS, regex-based keyword/shape matching, no ML (an optional Kaggle-trained classifier is scoped as a future upgrade, Section 11 of the plan) | `src/orchestrator/router.js` |
-| **Prompts** | System prompt: a `CALL_FLOW` outline (how a call normally chains together) plus one unified, numbered `RULEBOOK` (29 exhaustive `SITUATION -> ACTION` rules — tool-reuse discipline, stock-safety, the readback/confirmation gate, the outbound-call identity framing, etc.), assembled around retailer context, live order-state JSON, and the tier instruction. Rules are recognized by meaning, not by matching a fixed phrase list, so they generalize across all of the data's preferred languages, not just Hindi/English | Plain JS template strings | `src/orchestrator/prompts.js` |
-| **LLM client** | OpenAI-compatible chat-completions client shared by both providers; runs the bounded tool-calling round-trip loop; Groq-primary/Gemini-fallback with automatic failover on rate-limit or error; dedupes repeated read-only tool calls within a turn, and separately detects a stuck `generate_readback` loop (reports the real `create_order` result if one already succeeded, instead of escalating or echoing stale pre-order text) | Plain `fetch`, no SDKs. **Groq** (`openai/gpt-oss-20b` small tier / `openai/gpt-oss-120b` large tier) primary; **Gemini** (`gemini-3.5-flash-lite`) fallback | `src/orchestrator/llmClient.js`, `src/config.js` |
+| **Recommendation / cross-sell / upsell engine** | Computes raw, explainable signals per in-stock candidate (purchase history, popularity, co-purchase, upsell-sibling, the business-given cross-sell hint, preferred-brand affinity) — ranking is normally the LLM's judgment call, via `get_recommendation_candidates`/`offer_recommendations` (below). As a deterministic floor under that judgment, `tools.js`'s `pendingRecommendationSuggestion()` also computes a weighted-sum top candidate itself (3× cross-sell hint, 2× preferred brand, 1× each of replenishment/category/upsell/co-purchase) and folds it into the first `generate_readback` of a call even if the model never pitched anything — so a first order summary always carries a real, signal-based nudge, "nothing scores" is still a valid (rare) outcome | Plain JS + raw SQL aggregation queries | `src/recommendation/engine.js`, `src/gateway/tools.js` |
+| **Orchestrator / turn loop** | Per-utterance entry point: deterministic pre-checks (DNC, human-request, complaint-prefilter, identity gate, confirmation gate) run in code before any model call. The confirmation gate is more than a state flip: on a plain "yes"/"no" (any of the 10 preferred languages, native-script or romanized — `router.js`'s phrase lists), it calls `create_order` **directly** and replies with a fixed success message — the model is never invoked for that turn on the happy path, only as a fallback if `create_order` itself throws (e.g. stock drift), or if the reply mixes in something beyond a bare yes/no (e.g. naming the folded-in recommendation), which genuinely needs the model's judgment | Plain JS | `src/orchestrator/turnLoop.js`, `src/orchestrator/state.js` |
+| **Router** | Small-vs-large tier classification and hard escalation triggers — a whitelist of recognizably-easy turn shapes; everything else defaults to the careful tier. A reply to a readback that bundled in a recommendation nudge is always forced to the large tier, even if the text looks like a plain yes/no, since that one case genuinely needs judgment rather than a keyword match | Plain JS, regex-based keyword/shape matching, no ML (an optional Kaggle-trained classifier is scoped as a future upgrade, Section 11 of the plan) | `src/orchestrator/router.js` |
+| **Prompts** | System prompt: a `CALL_FLOW` outline (how a call normally chains together) plus one unified, numbered `RULEBOOK` (30+ exhaustive `SITUATION -> ACTION` rules — tool-reuse discipline, stock-safety, the readback/confirmation gate, the mandatory-once cross-sell attempt and how to resolve a reply to its folded-in nudge, the outbound-call identity framing, etc.), assembled around retailer context, live order-state JSON, and the tier instruction. Rules are recognized by meaning, not by matching a fixed phrase list, so they generalize across all of the data's preferred languages, not just Hindi/English | Plain JS template strings | `src/orchestrator/prompts.js` |
+| **LLM client** | OpenAI-compatible-style chat-completions client; runs the bounded tool-calling round-trip loop against a pool of Gemini API keys, rotating to the next key only on a genuine rate-limit (never on a transient/overload error, so one stuck turn can't cascade through and burn the whole pool); dedupes repeated read-only tool calls within a turn, and separately detects several stuck-loop patterns (a repeated `generate_readback`, a mandatory cross-sell step that's already satisfied, a `resolve_order_items` loop where everything's actually already resolved) by calling the real next deterministic step itself instead of escalating or echoing stale/generic text | Plain `fetch`, no SDK. **Gemini only** (`gemini-3.5-flash-lite` by default, `GEMINI_MODEL` in `.env`) — Groq was dropped as the LLM provider (its free-tier per-minute token cap collided with resending the full prompt+schemas every round-trip) and is kept only as a hosted Whisper STT fallback, unrelated to this path | `src/orchestrator/llmClient.js`, `src/config.js` |
 | **Speech-to-text** | Transcribes retailer audio in its original language (not translated to English — both LLM providers are natively multilingual) | **Sarvam AI Saaras** (`saaras:v4`), behind a swappable `SpeechToText` interface (`sttWhisper.js` exists as an alternate implementation) | `src/voice/sttSarvam.js`, `src/voice/speech.js` |
 | **Text-to-speech** | Synthesizes the agent's reply in the matching language/voice | **Sarvam AI Bulbul** (`bulbul:v3`), behind a swappable `TextToSpeech` interface (`ttsFallback.js` exists as an alternate implementation) | `src/voice/ttsSarvam.js` |
 | **Voice ingestion / VAD** | Detects utterance boundaries client-side, so VAD cost is paid on the demo machine's browser, not the server | `@ricky0123/vad-web` (Silero VAD, WASM), in the browser | `web/src/hooks/useCallSocket.js` |
-| **Transport** | WebSocket control-envelope protocol (JSON) interleaved with binary audio frames, both directions | `fastify`, `@fastify/websocket`, `@fastify/static` (serves the built frontend in production) | `src/voice/wsHandler.js`, `src/server.js`, `web/src/ws-protocol.js` |
+| **Transport** | WebSocket control-envelope protocol (JSON) interleaved with binary audio frames, both directions. An escalation (do-not-call, human handoff, forced escalation) is sent as a non-terminal `notice` — it records the business event but the connection stays open until the retailer explicitly sends `end_call` or disconnects, so they can keep asking questions after an escalation instead of being cut off | `fastify`, `@fastify/websocket`, `@fastify/static` (serves the built frontend in production) | `src/voice/wsHandler.js`, `src/server.js`, `web/src/ws-protocol.js` |
 | **Frontend** | Demo UI: retailer picker, call controls (incl. push-to-talk/text-box fallback), live transcript tagged by language/model tier, live order-state table, latency readout, language/escalation indicators | Plain `.jsx`, `react` + `react-dom`, built with `vite` | `web/src/App.jsx`, `web/src/components/*.jsx` |
 | **Tests** | Unit tests for validators/recommendation/schema; scenario-driving scripts (single-turn and realistic multi-turn) run against the live orchestrator and real LLM providers | `vitest`; `scripts/run-scenario.js`, `scripts/run-scenario-multiturn.js` | `tests/*.test.js` |
 
@@ -29,7 +29,7 @@ deliberate exception is a single, optional, offline Kaggle notebook (Section
 There isn't one answer — it depends on which of three distinct harnesses ran,
 and they detect completion in genuinely different ways.
 
-**1. `npm test` (vitest, 91 tests, `tests/*.test.js`) — fully automated, no
+**1. `npm test` (vitest, 99 tests, `tests/*.test.js`) — fully automated, no
 LLM involved for most of it.** Every test is a direct `expect()` assertion
 against a gateway function, router decision, or recommendation score, run
 synchronously against the seeded SQLite DB. Pass/fail is binary and
@@ -121,13 +121,13 @@ stateless LLM request shape).
   much smaller number than "5 lakh simultaneous LLM sessions" would imply.
 - **Concretely**: N harness processes, scaled to concurrent-call volume,
   all calling into the SAME small LLM client pool (`llmClient.js`'s
-  `callWithFallback()` — today one Groq key plus one Gemini key; at volume,
-  a handful of keys/endpoints behind a simple round-robin, or just the
-  provider's own autoscaled fleet behind one endpoint). That's the shape of
-  a stateless microservice fan-in, not a per-tenant connection model —
-  growing LLM capacity is "point more harness instances at the same, or a
-  slightly larger, pool," with no change to `llmClient.js`'s request shape
-  at all.
+  `callGemini()` — today up to 3 Gemini API keys with sticky rotation on
+  rate-limit; at volume, a larger key/endpoint pool behind the same
+  rotation logic, or just the provider's own autoscaled fleet behind one
+  endpoint). That's the shape of a stateless microservice fan-in, not a
+  per-tenant connection model — growing LLM capacity is "point more harness
+  instances at the same, or a slightly larger, pool," with no change to
+  `llmClient.js`'s request shape at all.
 
 The remaining bullets below are levers *within* this pattern — each one
 reduces how much LLM throughput a given call volume actually needs, on top
@@ -154,10 +154,14 @@ of the harness/LLM split already being decoupled.
 - **Rounds per turn is a second, independent cost/latency lever, below the
   tier split.** Every tool-calling round-trip inside a turn
   (`MAX_TOOL_ROUNDTRIPS = 14`, `src/orchestrator/llmClient.js`) is a full
-  LLM API call — Groq's large-tier model has been observed re-verifying
-  already-known facts one tool at a time rather than batching several tool
-  calls into a single response, which can push an ordinary turn from ~4
-  rounds to 10+ regardless of which tier it's on. At volume, that's a
+  LLM API call — the model has been observed re-verifying already-known
+  facts one tool at a time, or re-reading a stale readback, rather than
+  batching several tool calls into a single response, which can push an
+  ordinary turn from ~4 rounds to 10+ regardless of which tier it's on.
+  Several of these specific patterns now get a deterministic forced reply
+  from `llmClient.js` itself once detected, which caps the damage but
+  doesn't reduce round count for a turn that hasn't hit the pattern yet.
+  At volume, that's a
   direct multiplier on both latency and token spend per call, independent
   of the tier ratio above — see `docs/business_logic.md`'s "Is 14 actually
   enough?" for the current worst-case round count and why this number isn't
@@ -177,15 +181,18 @@ of the harness/LLM split already being decoupled.
   call a retailer" gap noted in Deliverable C above, which is the same gap
   from the opposite angle (the fields exist; nothing reads them yet to
   decide timing).
-- **Free-tier LLM APIs (Groq/Gemini) are a prototype-only choice.** At
-  5 lakh outlets/day this must move to a paid tier with contracted
-  throughput — today's build already surfaced exactly why this matters: a
+- **A free-tier LLM API (Gemini) is a prototype-only choice.** At 5 lakh
+  outlets/day this must move to a paid tier with contracted throughput —
+  today's build already surfaced exactly why this matters twice over: a
   single day of heavy *testing* (not even production load) fully exhausted
-  both Groq's per-minute/per-day token quotas and Gemini's free-tier
-  per-minute request quota, cascading into forced human escalations. That
-  failure mode is informative, not just inconvenient — it's the clearest
-  possible evidence for why production needs contracted capacity rather
-  than free-tier quotas, on both the primary and fallback provider.
+  Groq's free-tier per-minute token quota outright (the direct cause of
+  dropping it as the LLM provider — its cap assumes short, infrequent
+  requests, not resending the full prompt+schemas every round-trip), and
+  separately exhausted Gemini's free-tier per-key daily request quota,
+  which is why `llmClient.js` now pools up to 3 keys with rotation rather
+  than relying on one. Both failure modes are informative, not just
+  inconvenient — they're the clearest possible evidence for why production
+  needs contracted capacity rather than stacking more free-tier keys.
 - **Sarvam STT/TTS likewise sit behind a swappable interface already**
   (`SpeechToText`/`TextToSpeech`, `src/voice/`) specifically so throughput
   or coverage limits discovered at scale don't require touching the

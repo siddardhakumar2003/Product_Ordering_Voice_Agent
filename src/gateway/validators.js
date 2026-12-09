@@ -58,6 +58,13 @@ export function productUnitInfo(product) {
  * deliberately treated as a mismatch so the caller asks rather than guesses.
  */
 export function unitMatches(requestedUnitRaw, product) {
+  // upsertOrderLine always writes a line's sellingUnit back as the product's own descriptive
+  // string verbatim (e.g. "1-litre pack"), so createOrder's final re-validation calls this with
+  // exactly that string — which canonicalizeUnit's flat synonym lookup never reduces to "pack" (only
+  // productUnitInfo's regex does, and only for product.sellingUnit, not an arbitrary requested
+  // string). Without this exact-match short-circuit, every already-in-cart litre-pack SKU (P006/P007)
+  // would fail its OWN final unit check and could never actually be ordered.
+  if (requestedUnitRaw.trim().toLowerCase() === product.sellingUnit.trim().toLowerCase()) return true;
   const requested = canonicalizeUnit(requestedUnitRaw);
   const info = productUnitInfo(product);
   if (requested === info.unit) return true;

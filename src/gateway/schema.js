@@ -60,10 +60,27 @@ const toolDefs = [
     schema: z.object({
       contextSku: z.string().nullable().optional().describe("SKU just discussed/ordered, used to find upsell/cross-sell candidates related to it"),
     }),
-    execute: (orderState, args) => ({
-      orderState: { ...orderState, crossSellAttempted: true },
-      result: tools.getRecommendationCandidates(orderState, args.contextSku ?? null),
-    }),
+    execute: (orderState, args) => {
+      // Live calls showed the model re-checking candidates over and over after the retailer didn't
+      // take anything from the first pitch — "nothing fits" (or "retailer declined") is a complete,
+      // valid outcome of ONE attempt (Rule 18), not a reason to keep re-checking. An inline NOTE
+      // alongside the real data wasn't enough — the model kept engaging with fresh-looking candidate
+      // data anyway. So this mirrors generate_readback's own gate exactly: once crossSellAttempted is
+      // already true, withhold the data entirely and return only the instruction — nothing left to
+      // act on means nothing left to tempt a repeat.
+      if (orderState.crossSellAttempted) {
+        return {
+          orderState,
+          result: {
+            blocked: "cross_sell_already_attempted",
+            message:
+              "You already made your cross-sell/upsell attempt this call. Don't call this again for any reason, including the retailer not taking anything from the first pitch — that's a fine, complete outcome. Move on to whatever they're asking for now (more items, the order summary, confirming).",
+          },
+        };
+      }
+      const result = tools.getRecommendationCandidates(orderState, args.contextSku ?? null);
+      return { orderState: { ...orderState, crossSellAttempted: true }, result };
+    },
   },
   {
     name: "offer_recommendations",
@@ -168,8 +185,14 @@ const toolDefs = [
       "Finalize and save the order. Only succeeds if generate_readback was already called and the retailer then explicitly confirmed, with no changes to the order since.",
     schema: z.object({}),
     execute: (orderState) => {
-      const result = tools.createOrder(orderState);
-      return { orderState: { ...orderState, orderPlaced: true }, result };
+      // suggestionPending (Rule 18a) means the pending readback's confirmation question was
+      // bundled with a recommendation nudge, so turnLoop.js's deterministic yes/no gate
+      // deliberately left "confirmed" for YOU to decide here, instead of a keyword match — calling
+      // this tool, having read Rule 18a, IS that judgment call. Every other gate (a readback must
+      // have actually been issued, lines must be unchanged since it) still applies in full below.
+      const state = orderState.suggestionPending && orderState.confirmationRequested && !orderState.confirmed ? { ...orderState, confirmed: true } : orderState;
+      const result = tools.createOrder(state);
+      return { orderState: { ...state, orderPlaced: true }, result };
     },
   },
   {

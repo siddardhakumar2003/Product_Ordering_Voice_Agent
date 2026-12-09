@@ -23,21 +23,27 @@ named gap in this build versus what's entirely new scope.
   other number — that arithmetic currently rests entirely on the LLM's own
   correctness. A small canonical-quantity lookup table, cross-checked
   server-side, would close this.
-- **Groq's large-tier model's redundant tool-calling under load** is a
-  verified, persistent trait that prompting and tool-result-level correction
-  both failed to fully suppress in general. It's a latency/cost problem, not
-  a correctness one (the duplicate-call cache guarantees consistent
-  results), but worth tracking against whichever production model is
-  ultimately chosen — it may not recur with a different provider/model. One
-  specific, previously-correctness-risking instance of this is now closed
-  rather than just mitigated: a stuck `generate_readback` loop used to risk
-  a confusing forced escalation after an order had *already* been placed
-  successfully (`src/orchestrator/llmClient.js` now reports the real
-  success instead), and the single highest-stakes step in the whole call —
-  "retailer said yes, place the order" — no longer depends on the model
-  reliably finishing a tool-calling sequence at all (`turnLoop.js` does it
-  directly; see `docs/business_logic.md`'s exception-handling section #3).
-  The general redundancy trait itself remains open.
+- **The model's redundant tool-calling under load** is a verified,
+  persistent trait (observed on both Groq's and Gemini's large-tier models,
+  so it reads as a model-class behavior, not a one-provider quirk) that
+  prompting and tool-result-level correction both failed to fully suppress
+  in general. It's a latency/cost problem, not a correctness one (the
+  duplicate-call cache guarantees consistent results), but worth tracking
+  against whichever production model is ultimately chosen. Several
+  specific, previously-correctness-risking instances of this are now closed
+  rather than just mitigated, each by having `llmClient.js` call the real
+  next deterministic step directly instead of escalating or echoing stale
+  text once the stuck pattern is detected: a stuck `generate_readback` loop
+  (reports the real `create_order` result if one already succeeded), a
+  mandatory cross-sell check that's already satisfied, and a
+  `resolve_order_items` loop where every item is already resolved fine. The
+  single highest-stakes step in the whole call — "retailer said yes, place
+  the order" — no longer depends on the model reliably finishing a
+  tool-calling sequence at all (`turnLoop.js` does it directly; see
+  `docs/business_logic.md`'s exception-handling section #3). The general
+  redundancy trait itself remains open — these are point fixes for the
+  specific stuck shapes observed live, not a fix for the underlying
+  tendency.
 
 ## Telephony and compliance
 
@@ -54,10 +60,14 @@ named gap in this build versus what's entirely new scope.
 
 ## Model and voice infrastructure at production throughput
 
-- Move off free-tier Groq/Gemini to contracted throughput — this isn't
-  optional at scale; see `docs/architecture.md`'s scaling section for the
-  concrete evidence (this session's own testing exhausted both providers'
-  free-tier quotas in a single day of *testing*, not production load).
+- Move off free-tier Gemini to contracted throughput — this isn't optional
+  at scale; see `docs/architecture.md`'s scaling section for the concrete
+  evidence (this session's own testing exhausted Groq's free-tier quota
+  outright, which is why it was dropped as the LLM provider, and separately
+  exhausted Gemini's free-tier per-key daily quota — in a single day of
+  *testing*, not production load; the current multi-key pool in
+  `llmClient.js` is a prototype-scale mitigation, not a substitute for
+  contracted capacity).
 - Sarvam STT/TTS likewise need a production throughput/SLA agreement, or a
   validated fallback path actually exercised under load, not just present
   behind an interface.
