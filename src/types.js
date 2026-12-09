@@ -65,6 +65,13 @@ export const OrderState = z.object({
   identityVerified: z.boolean().default(false),
   lines: z.array(OrderLine).default([]),
   crossSellOffered: z.array(z.string()).default([]),
+  // Set the first time get_recommendation_candidates is called this call, regardless of whether
+  // offer_recommendations ends up accepting anything. Distinct from crossSellOffered (accepted
+  // SKUs only) on purpose: "genuinely nothing fits" is a valid outcome of a real attempt (Rule 18),
+  // and offer_recommendations' schema requires at least one pick, so a true zero-fit outcome never
+  // populates crossSellOffered at all — this flag is what tells a real attempt apart from no
+  // attempt, which generate_readback's gate (below) needs to enforce the mandatory pre-readback check.
+  crossSellAttempted: z.boolean().default(false),
   pendingClarification: z.enum(["unit", "quantity", "sku"]).nullable().default(null),
   confirmationRequested: z.boolean().default(false),
   confirmed: z.boolean().default(false),

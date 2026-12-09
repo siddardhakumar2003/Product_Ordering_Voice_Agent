@@ -434,7 +434,7 @@ of what counts.
 | 16 | Need a price or order value | Always the tool-given value — never invented or recomputed |
 | 17 | Want to pitch any recommendation | `get_recommendation_candidates` first (private, unranked) → decide shortlist (max 3) → `offer_recommendations` → only then speak; never narrate the raw candidate pool directly |
 | 18 | Presenting accepted `offer_recommendations` picks | State each one's pitch type (cross_sell/upsell/replenishment/new_product); don't pad the shortlist to 3 for its own sake |
-| 19 | `crossSellOffered` still empty, retailer seems done adding items, `generate_readback` not yet called this call | Make one real cross-sell attempt first — "genuinely nothing fits" is fine only after actually checking |
+| 19 | `crossSellAttempted` still false, at least one line in the order, retailer seems done adding main items | Mandatory, not optional: call `get_recommendation_candidates` then `offer_recommendations` with up to 3 signal-based picks (cross-sell AND upsell) before the first `generate_readback` — enforced in code too, not just prompted (see below): the tool refuses and explains why if called first (`src/gateway/schema.js`) |
 | 20 | `confirmed` is true | Call `create_order` now, this same turn — don't ask again |
 | 20a | `orderPlaced` is already true (this turn or an earlier one) | Never call `generate_readback` or `create_order` again for the rest of this call — report the already-known result and continue normally. (Mostly a backstop now — see "Rule 20/20a is mostly a backstop now" below: the common "yes" path never reaches the model at all.) |
 | 21 | Just called `generate_readback`, `confirmed` still false | Say the readback text and end the turn — never retry `create_order` this turn (`not_confirmed` is expected) |
@@ -454,6 +454,36 @@ question) — without an explicit action per state combination, a model
 reasonably but wrongly collapses two of them (e.g. treating a side question
 as silently answering the pending yes/no, which is how the "haan, Saffola
 Gold bhi de do" bug and similar ones happened earlier this build).
+
+### Rule 19 is enforced in code too, not left purely to the prompt
+
+Live transcripts showed the gap Rule 19 exists to close happening for real:
+a call would go straight from taking the order items to the readback, with
+no cross-sell/upsell attempt in between at all — the proactive pitch near
+the *start* of the call (Rule 3, driven by purchase history) was firing,
+but the mandatory *pre-confirmation* attempt wasn't, even though the rule
+already said to do it. Since skipping this step has a real, measurable
+revenue cost (a cross-sell/upsell opportunity that never gets raised), the
+prompt rule alone wasn't enough — `generate_readback`'s gateway wrapper
+(`src/gateway/schema.js`) now checks `orderState.crossSellAttempted` itself
+and refuses to produce a readback (returning an explanatory tool result
+instead) on a call's first attempt until it's true.
+
+`crossSellAttempted` is set by `get_recommendation_candidates` the moment
+the model actually looks at the candidate pool — deliberately a *different*
+flag from `crossSellOffered` (which only records SKUs `offer_recommendations`
+actually accepted). They have to be different: `offer_recommendations`'s
+schema requires at least one pick, so a genuine "I checked, nothing fits"
+outcome (a valid result per Rule 18) never touches `crossSellOffered` at
+all — without the separate flag, the gate couldn't tell "never looked"
+apart from "looked, nothing fit," and would either block forever or not
+block at all.
+
+This refusal is deliberately returned as a normal tool result, not a thrown
+error: the gateway's generic tool-error path increments
+`consecutiveToolErrors`, which forces an escalation at 2 — exactly the
+wrong consequence for a sales nudge the model just needs to be redirected
+on, not an actual failure.
 
 ### Rule 20/20a is mostly a backstop now, not the primary mechanism
 

@@ -10,7 +10,7 @@ deliberate exception is a single, optional, offline Kaggle notebook (Section
 | Module | What it does | Tech | Where |
 |---|---|---|---|
 | **Data layer** | One-time ETL from the given Excel workbook into normalized SQLite tables (retailers, products, purchase history, distributor inventory, preferences, call scenarios) plus runtime tables (calls, orders, order_lines, callbacks, escalations) | `better-sqlite3` (synchronous SQLite), `xlsx` (SheetJS, seed-time only) | `scripts/seed-db.js`, `src/db.js` |
-| **Gateway / business rules** | The only layer allowed to touch the DB on the model's behalf; re-validates every write independently of model intent (stock, MOQ, unit match, pricing, the confirmation gate) | Plain JS functions, `zod` for runtime schema validation | `src/gateway/tools.js`, `src/gateway/validators.js`, `src/gateway/schema.js` |
+| **Gateway / business rules** | The only layer allowed to touch the DB on the model's behalf; re-validates every write independently of model intent (stock, MOQ, unit match, pricing, the confirmation gate, and — enforced here rather than left purely to the prompt — the mandatory pre-readback cross-sell/upsell attempt, which `generate_readback` refuses to skip past) | Plain JS functions, `zod` for runtime schema validation | `src/gateway/tools.js`, `src/gateway/validators.js`, `src/gateway/schema.js` |
 | **Tool schemas for the LLM** | One zod schema per tool doubles as the JSON-schema the LLM's function-calling sees, via `zod.toJSONSchema()` — the shape the model is told to call with and the shape the gateway validates can never drift apart | `zod` | `src/gateway/schema.js` |
 | **Recommendation / cross-sell / upsell engine** | Computes raw, explainable signals per in-stock candidate (purchase history, popularity, co-purchase, upsell-sibling, the business-given cross-sell hint, preferred-brand affinity) — the ranking judgment itself is the LLM's, via `get_recommendation_candidates`/`offer_recommendations` (below) | Plain JS + raw SQL aggregation queries | `src/recommendation/engine.js` |
 | **Orchestrator / turn loop** | Per-utterance entry point: deterministic pre-checks (DNC, human-request, complaint-prefilter, identity gate, confirmation gate) run in code before any model call. The confirmation gate is more than a state flip: on a plain "yes" to a pending readback, it calls `create_order` **directly** and replies with a fixed success message — the model is never invoked for that turn on the happy path, only as a fallback if `create_order` itself throws (e.g. stock drift) | Plain JS | `src/orchestrator/turnLoop.js`, `src/orchestrator/state.js` |
@@ -83,6 +83,55 @@ criteria and judged ones.
 This is an infrastructure-scaling story, distinct from the feature-scaling
 RAG proposal below it — same underlying principle (the gateway/business-rule
 layer is the part that must never change), different axis.
+
+### Design pattern: one lightweight harness per active call, pooled against a small, stateless LLM layer
+
+This is the core scaling idea everything below falls out of: the two things
+that actually need to scale here — the number of concurrent retailer calls,
+and the number of LLM requests per second — scale on genuinely different
+axes, and the design already leans on that split rather than fighting it.
+Nothing below requires building anything new; it's a direct consequence of
+decisions already made in the running code (per-call state, and a fully
+stateless LLM request shape).
+
+- **One harness instance per active call, not one per retailer.**
+  `turnLoop.js` plus the one `OrderState` object it owns is the entire
+  per-call footprint — no model weights, no GPU, nothing but a small JS
+  object and the last few turns of conversation (see the externalizable
+  `Map` bullet just below). That's cheap to run, which is what makes it
+  cheap to scale: at 5 lakh retailers/day, even a large fraction mid-call at
+  the same instant is still just "more Node processes behind a load
+  balancer," since the harness itself does no inference — only gateway
+  calls to SQLite and one outbound request per turn to an LLM API.
+- **The LLM layer behind it never needs to be partitioned per retailer,
+  because it's never asked to remember anything.** Every single turn,
+  `buildSystemPrompt()` rebuilds the *entire* context from scratch — the
+  live order-state JSON, the retailer's profile, the real-time stock
+  snapshot, the full rulebook — and sends it fresh (`prompts.js`). The LLM
+  provider receives one complete, self-contained request per turn; it holds
+  no session and no memory of its own between calls. That statelessness is
+  exactly what lets a handful of LLM API connections serve an arbitrarily
+  large harness fleet: since there's no session affinity and no
+  provider-side state to keep in sync, any turn from any harness can go to
+  any available LLM endpoint/key in the pool. Scaling the LLM layer is a
+  function of **turn rate** (tool-calling round-trips per second, summed
+  across every active call) rather than of **retailer count** — those two
+  numbers are decoupled, and turn rate at 5 lakh retailers/day (most of
+  which are short, low-round-trip calls, per the tier split below) is a
+  much smaller number than "5 lakh simultaneous LLM sessions" would imply.
+- **Concretely**: N harness processes, scaled to concurrent-call volume,
+  all calling into the SAME small LLM client pool (`llmClient.js`'s
+  `callWithFallback()` — today one Groq key plus one Gemini key; at volume,
+  a handful of keys/endpoints behind a simple round-robin, or just the
+  provider's own autoscaled fleet behind one endpoint). That's the shape of
+  a stateless microservice fan-in, not a per-tenant connection model —
+  growing LLM capacity is "point more harness instances at the same, or a
+  slightly larger, pool," with no change to `llmClient.js`'s request shape
+  at all.
+
+The remaining bullets below are levers *within* this pattern — each one
+reduces how much LLM throughput a given call volume actually needs, on top
+of the harness/LLM split already being decoupled.
 
 - **Per-call state is already isolated and trivially externalizable.**
   `OrderState` — the only per-call mutable state — lives in one process-local

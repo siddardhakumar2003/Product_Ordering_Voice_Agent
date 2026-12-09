@@ -58,6 +58,23 @@ need it at all.
    `business_logic.md`'s rulebook table/exception-handling section,
    `architecture.md`'s module table, `business_impact.md`'s order-conversion
    claim, and `roadmap.md`'s redundant-tool-calling gap entry.
+7. **Added a mandatory, code-enforced cross-sell/upsell step between order-
+   taking and confirmation.** Live transcripts showed a real gap: the
+   proactive history-based pitch at call start was firing, but the
+   pre-readback cross-sell/upsell attempt (already described by Rule 19)
+   wasn't — calls went straight from taking items to the readback. Added a
+   new `crossSellAttempted` flag (`src/types.js`, set by
+   `get_recommendation_candidates`, deliberately distinct from
+   `crossSellOffered`'s accepted-only tracking), and made
+   `generate_readback` (`src/gateway/schema.js`) refuse to produce a
+   readback on a call's first attempt until that flag is true — returned as
+   a normal tool result, not a thrown error, so it can't accidentally force
+   an unrelated escalation via `consecutiveToolErrors`. Rule 19 rewritten to
+   state this as mandatory and ask for up to 3 signal-based picks
+   (cross-sell and upsell both). Verified end-to-end with a mocked
+   tool-call sequence: a model skipping straight to `generate_readback` gets
+   blocked with an explicit instruction, then succeeds once it actually
+   calls `get_recommendation_candidates`/`offer_recommendations` first.
 
 ## Known, flagged, not yet fully solved
 

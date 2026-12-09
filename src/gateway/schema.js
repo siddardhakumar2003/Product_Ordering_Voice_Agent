@@ -61,7 +61,7 @@ const toolDefs = [
       contextSku: z.string().nullable().optional().describe("SKU just discussed/ordered, used to find upsell/cross-sell candidates related to it"),
     }),
     execute: (orderState, args) => ({
-      orderState,
+      orderState: { ...orderState, crossSellAttempted: true },
       result: tools.getRecommendationCandidates(orderState, args.contextSku ?? null),
     }),
   },
@@ -138,9 +138,26 @@ const toolDefs = [
   {
     name: "generate_readback",
     description:
-      "Produce the mandatory order read-back summary that must be read to the retailer before asking for confirmation. Always call this before create_order, and read its text (or facts) to the retailer verbatim.",
+      "Produce the mandatory order read-back summary that must be read to the retailer before asking for confirmation. Always call this before create_order, and read its text (or facts) to the retailer verbatim. Before the FIRST readback of a call, you must have already attempted a cross-sell/upsell recommendation (get_recommendation_candidates, then offer_recommendations if anything fits) — this call refuses otherwise and tells you so.",
     schema: z.object({}),
     execute: (orderState) => {
+      // Enforced in code, not just prompted (Rule 19): the mandatory pre-readback cross-sell
+      // attempt is a real sales-maximization requirement, not a nicety, so a model that skips
+      // straight to the readback shouldn't be able to succeed at it. Only gates the FIRST readback
+      // of a call (confirmationRequested false so far) — once a real attempt has happened, later
+      // readbacks (e.g. after a cart change, Rule 23) are never blocked by this again. Deliberately
+      // not a thrown GatewayError: that increments consecutiveToolErrors, which could force an
+      // unrelated escalation over what's actually a sales nudge, not a failure.
+      if (!orderState.confirmationRequested && !orderState.crossSellAttempted && orderState.lines.length > 0) {
+        return {
+          orderState,
+          result: {
+            blocked: "cross_sell_not_attempted",
+            message:
+              "Before this call's first readback, attempt a cross-sell/upsell recommendation first: call get_recommendation_candidates, then offer_recommendations with your top picks (up to 3) if anything genuinely fits — even 'nothing fits' only counts once you've actually looked. Call generate_readback again after that.",
+          },
+        };
+      }
       const r = tools.generateReadback(orderState);
       return { orderState: r.orderState, result: { text: r.text, facts: r.facts } };
     },

@@ -59,7 +59,14 @@ already ordering, surfaced via `getUpsellSibling()`'s
 `isUpsellSiblingOfContext` flag) are offered through `offer_recommendations`,
 capped at 3 accepted picks per call (`MAX_RECOMMENDATION_OFFERS`,
 `src/gateway/tools.js`) so it stays non-pushy regardless of how many the
-model proposes (CS14's pass criteria). `suggestQuantity()` also anchors the
+model proposes (CS14's pass criteria). This isn't left to chance on whether
+the model remembers to raise it: `generate_readback` itself refuses to run,
+on a call's first attempt, until a recommendation attempt has actually
+happened (`orderState.crossSellAttempted`, enforced in
+`src/gateway/schema.js`) — so every order that reaches a readback has
+genuinely had its cross-sell/upsell opportunity checked first, not just
+whichever calls happened to remember to ask. `suggestQuantity()` also
+anchors the
 suggested quantity to the retailer's own historical pace rather than a flat
 default, so a reorder pitch is sized realistically rather than
 under-suggested.
