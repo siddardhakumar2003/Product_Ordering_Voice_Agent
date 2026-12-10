@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { startCall, handleTurn, endCall } from "../src/orchestrator/turnLoop.js";
+import { getSession } from "../src/orchestrator/state.js";
 import { getDb } from "../src/db.js";
 
 // Exercises only the deterministic pre-check short-circuits — no network/LLM call,
@@ -60,6 +61,32 @@ describe("handleTurn — deterministic short-circuits (no model call)", () => {
     expect(row).toBeTruthy();
     endCall(callId);
   });
+
+  it("CS15: the identity gate still catches a late affirmative, not just the retailer's very first reply", async () => {
+    // Regression test for a real bug: isAffirmative used to only be checked at turnIndex === 1,
+    // so a retailer whose first reply wasn't a plain "yes" (e.g. a question) could never have
+    // identityVerified become true for the rest of the call, no matter what they said afterward.
+    const callId = newCallId();
+    startCall(callId, "R006");
+
+    // Turn 1: not affirmative — identityVerified must stay false (this part always worked).
+    try {
+      await handleTurn(callId, "what all do you have?");
+    } catch {
+      // Tolerated: this turn falls through to the model, which needs a live API key.
+    }
+    expect(getSession(callId).identityVerified).toBe(false);
+
+    // Turn 2: a plain "yes" — this is exactly the turn the old turnIndex === 1 restriction missed.
+    try {
+      await handleTurn(callId, "haan");
+    } catch {
+      // Tolerated for the same reason as above.
+    }
+    expect(getSession(callId).identityVerified).toBe(true);
+
+    endCall(callId);
+  }, 20000);
 
   it("logs a complaint deterministically even before any model call (defense in depth)", async () => {
     // With a real API key configured, this falls through to a genuine live LLM call (the

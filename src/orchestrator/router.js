@@ -23,7 +23,12 @@ const AFFIRMATIVE_PHRASES = [
   "yes", "yeah", "yep", "yup", "ok", "okay", "sure", "confirm", "place",
   // Hindi
   "haan", "haanji", "ha ji", "ji haan", "ha", "haa", "bilkul", "sahi hai", "ji", "theek hai", "kar do", "kar dijiye", "place kar do",
-  "हाँ", "हां", "जी हाँ", "ठीक है",
+  // Native-script (Devanagari) forms of the same Hindi phrases above — added because Sarvam STT
+  // returns Devanagari text for Hindi/Hinglish speech far more often than romanized text in
+  // practice, and a spoken "haan"/"theek hai" that comes back in Devanagari has to match the exact
+  // same way a romanized one would, not fall through to a model call for something this simple.
+  "हाँ", "हां", "हांजी", "हा जी", "जी हाँ", "जी हां", "हा", "जी", "बिल्कुल", "सही है", "ठीक है", "ठीक",
+  "अच्छा", "चलेगा", "कर दो", "कर दीजिए", "कर दीजिये", "प्लेस कर दो",
   // Gujarati
   "haa", "saru", "saaru", "હા", "સારું",
   // Marathi
@@ -51,7 +56,8 @@ const NEGATIVE_PHRASES = [
   // English
   "no", "nope", "cancel",
   // Hindi
-  "nahi", "nahin", "mat karo", "kar do", "kar dijiye", "नहीं", "रद्द करो",
+  "nahi", "nahin", "mat karo", "kar do", "kar dijiye",
+  "नहीं", "रद्द करो", "मत करो", "कर दो", "कर दीजिए", "कर दीजिये",
   // Gujarati
   "na", "nathi", "ના", "નથી",
   // Marathi
@@ -71,7 +77,7 @@ const NEGATIVE_PHRASES = [
   // Assamese
   "nohoy", "নহয়",
 ];
-const FILLER_WORDS = new Set(["ji", "please", "sir"]);
+const FILLER_WORDS = new Set(["ji", "जी", "please", "sir"]);
 
 function isPureUtterance(text, phrases) {
   let remaining = (text ?? "")

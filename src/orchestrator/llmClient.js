@@ -82,7 +82,7 @@ function clarificationForUnresolvedItem(item, language) {
  * Distinguishes "genuinely ambiguous" (>1 match — ask which one) from "not found at all" (0 matches
  * — ask the retailer to restate it) from "stuck on an already-resolved/valid item" (the model's own
  * confusion, not the retailer's). */
-function buildForcedClarification(call, language) {
+function buildForcedClarification(call, language, crossSellAttempted) {
   if (call?.name === "find_products") {
     const matches = Array.isArray(call.result) ? call.result : Array.isArray(call.result?.result) ? call.result.result : Array.isArray(call.result?.matches) ? call.result.matches : null;
     const message = clarificationForMatches(matches, language);
@@ -97,12 +97,22 @@ function buildForcedClarification(call, language) {
     }
     // Stuck repeating a call whose items are all actually fine (resolved, or a quantity/stock
     // problem the model already has full detail on) — there's nothing for the retailer to clarify;
-    // just nudge the model to stop re-verifying and move on to summarizing/confirming.
+    // just nudge the model to stop re-verifying and move on. The wording must NOT presuppose the
+    // summary/confirm step is one away when crossSellAttempted is still false: generate_readback
+    // itself refuses until the mandatory cross-sell attempt happens (Rule 19), so offering "hear the
+    // summary to confirm" here is a step the model can't actually take yet — a retailer saying "yes"
+    // to that just sends the model straight into another block it has to recover from. Asking
+    // whether there's anything else to add instead maps cleanly onto Rule 19's own trigger ("retailer
+    // signals they're done adding items"), so an affirmative here correctly leads to cross-sell next,
+    // not a second stuck loop.
     return {
-      text:
-        language === "hi"
+      text: crossSellAttempted
+        ? language === "hi"
           ? "Yeh order mein already add ho gaya hai — kya aap order ka summary sun kar confirm karna chahenge, ya aur kuch add karna hai?"
-          : "That's already been added to the order — would you like to hear the order summary to confirm, or add anything else?",
+          : "That's already been added to the order — would you like to hear the order summary to confirm, or add anything else?"
+        : language === "hi"
+          ? "Yeh order mein already add ho gaya hai — kuch aur add karna hai, ya bas itna hi hai aaj ke liye?"
+          : "That's already been added to the order — would you like to add anything else, or is that everything for today?",
       isClarification: false,
     };
   }
@@ -111,13 +121,19 @@ function buildForcedClarification(call, language) {
     // picks is the model's own indecision, not something the retailer needs to clarify. Live calls
     // showed this landing on the generic "please restate your items" fallback below, which is both
     // wrong (the items were already fine) and actively confusing (asks the retailer to repeat an
-    // order they'd already given). The cross-sell/upsell attempt is already complete the moment
-    // get_recommendation_candidates has been called once this call (schema.js's own ALREADY_ATTEMPTED
-    // note says as much) — "retailer didn't take anything" is a fine outcome, not a reason to keep
-    // trying. Redirect forward instead.
+    // order they'd already given). Redirect forward instead — the exact wording depends on WHY the
+    // model got stuck here, since schema.js's cap now allows a second, later attempt (Rule 19a): a
+    // stuck call that was actually blocked (crossSellAttemptCount already at the limit) means there's
+    // truly nothing left to offer, which deserves its own line rather than a bare "let's move on" —
+    // that bare redirect reads as non-responsive when the retailer just explicitly asked to see
+    // something new and the harness is instead talking about confirming an order.
+    const wasBlocked = call.result?.blocked === "cross_sell_already_attempted";
     return {
-      text:
-        language === "hi"
+      text: wasBlocked
+        ? language === "hi"
+          ? "Abhi ke liye mere paas aapko suggest karne ke liye kuch naya nahi hai — kya aap order confirm karna chahenge, ya aur kuch add karna hai?"
+          : "I don't have anything further to suggest right now — would you like to confirm the order, or add anything else?"
+        : language === "hi"
           ? "Thik hai, chaliye aage badhte hain — kya aap order confirm karna chahenge, ya aur kuch add karna hai?"
           : "Okay, let's move on — would you like to confirm the order, or add anything else?",
       isClarification: false,
@@ -427,7 +443,13 @@ export async function runTurn(tier, orderState, conversationMessages) {
             resultPayload = result;
             state.consecutiveToolErrors = result?.ok === false ? state.consecutiveToolErrors + 1 : 0;
           } catch (err) {
-            state.consecutiveToolErrors += 1;
+            // permission_denied (the CS15 identity guard) is excluded from this counter: it's a
+            // routine, recoverable rejection — the model tried a gated tool before identity was
+            // confirmed, same as if it tried the wrong tool shape — not a sign anything is actually
+            // broken. Counting it here meant a retailer whose first reply wasn't a plain "yes" could
+            // force-escalate after just 2 turns, even though the real fix was simply re-asking the
+            // identity question (Rule 1), not handing the call to a human.
+            if (err.code !== "permission_denied") state.consecutiveToolErrors += 1;
             resultPayload = { ok: false, error: err.message, code: err.code ?? "error" };
           }
           seenCalls.set(callKey, resultPayload);
@@ -553,7 +575,7 @@ export async function runTurn(tier, orderState, conversationMessages) {
         const clarificationSource = RECOGNIZED_FORCING_NAMES.has(forcingCall.name)
           ? forcingCall
           : lastUnresolvedResolveItemsCall ?? lastUnresolvedFindProductsCall ?? forcingCall;
-        const { text, isClarification, clarificationKind } = buildForcedClarification(clarificationSource, state.language);
+        const { text, isClarification, clarificationKind } = buildForcedClarification(clarificationSource, state.language, state.crossSellAttempted);
         if (isClarification) state.pendingClarification = clarificationKind ?? "sku";
         return {
           orderState: state,

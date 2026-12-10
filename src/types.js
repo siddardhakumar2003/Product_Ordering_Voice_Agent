@@ -72,6 +72,13 @@ export const OrderState = z.object({
   // populates crossSellOffered at all — this flag is what tells a real attempt apart from no
   // attempt, which generate_readback's gate (below) needs to enforce the mandatory pre-readback check.
   crossSellAttempted: z.boolean().default(false),
+  // How many times get_recommendation_candidates has actually run (not blocked) this call — the
+  // mandatory pre-readback attempt counts as one; a bounded second attempt is allowed later ONLY
+  // for a genuinely explicit retailer ask to see something else/new/different, never for the model
+  // re-checking after a declined pitch. crossSellAttempted stays a plain boolean (generate_readback's
+  // gate only ever needs "has at least one attempt happened"); this is the separate counter the
+  // retry cap in schema.js actually enforces against.
+  crossSellAttemptCount: z.number().default(0),
   // Whether the readback CURRENTLY awaiting a yes/no (confirmationRequested) embedded a
   // recommendation suggestion — recomputed fresh by every generateReadback call, never carried over
   // stale, since a later re-readback this call (e.g. after a cart change) may or may not still have

@@ -14,8 +14,8 @@ const toolDefs = [
   {
     name: "find_products",
     description:
-      "Look up SKU IDs from what the retailer actually said (brand, product name, pack size, e.g. 'Parachute 500 ml' or 'Parachute small bottle'). Always call this before check_stock/validate_quantity/upsert_order_line if you don't already have an exact skuId — never guess or invent a SKU ID. If more than one result comes back with different pack sizes or variants, ask the retailer to clarify before proceeding.",
-    schema: z.object({ query: z.string().describe("The retailer's own words for the product, e.g. 'Parachute 500 ml'") }),
+      "Look up SKU IDs from what the retailer actually said (brand, product name, pack size, e.g. 'Parachute 500 ml' or 'Parachute small bottle'). Always call this before check_stock/validate_quantity/upsert_order_line if you don't already have an exact skuId — never guess or invent a SKU ID. If more than one result comes back with different pack sizes or variants, ask the retailer to clarify before proceeding. ALWAYS write query in English/Latin script, transliterated, even when the retailer spoke Hindi or any other language — the catalog itself (brand/product name/pack size) is stored in Latin script, and this is a plain substring match against it, not a language model: a native-script query (e.g. 'साफोला गोल्ड') won't match anything by meaning, and worse, short leftover numeral terms can coincidentally match unrelated products, returning a wrong-looking 'ambiguous' result instead of a clean failure. Transliterate the sound, don't translate the meaning (e.g. the retailer's 'साफोला' becomes 'Saffola', not some other word).",
+    schema: z.object({ query: z.string().describe("English/Latin-script transliteration of the retailer's words for the product, e.g. 'Parachute 500 ml' — never native script, even mid-Hindi-conversation") }),
     execute: (orderState, args) => {
       const result = tools.findProducts(args.query);
       // A more specific earlier query this call (e.g. "Saffola Gold 5 litre") can already have pinned
@@ -56,7 +56,7 @@ const toolDefs = [
   {
     name: "get_recommendation_candidates",
     description:
-      "Get the full pool of in-stock candidate products this retailer could be offered right now — each with its description, this retailer's own purchase history for it, its popularity across all retailers, and signals like preferred-brand match, co-purchase-with-context, upsell-sibling-of-context, and the business-given cross-sell hint. Nothing here is pre-ranked — decide for yourself which (if any) are worth pitching, then call offer_recommendations with your picks (at most 3). Requires identity to already be established.",
+      "Get the full pool of in-stock candidate products this retailer could be offered right now — each with its description, this retailer's own purchase history for it, its popularity across all retailers, and signals like preferred-brand match, co-purchase-with-context, upsell-sibling-of-context, and the business-given cross-sell hint. Nothing here is pre-ranked — decide for yourself which (if any) are worth pitching, then call offer_recommendations with your picks (at most 3). Requires identity to already be established. Allowed at most twice per call: once for the mandatory pre-readback attempt (Rule 19), and once more ONLY if the retailer later explicitly asks to see something else/new/different — never call it a second time just because the first pitch didn't land.",
     schema: z.object({
       contextSku: z.string().nullable().optional().describe("SKU just discussed/ordered, used to find upsell/cross-sell candidates related to it"),
     }),
@@ -65,21 +65,30 @@ const toolDefs = [
       // take anything from the first pitch — "nothing fits" (or "retailer declined") is a complete,
       // valid outcome of ONE attempt (Rule 18), not a reason to keep re-checking. An inline NOTE
       // alongside the real data wasn't enough — the model kept engaging with fresh-looking candidate
-      // data anyway. So this mirrors generate_readback's own gate exactly: once crossSellAttempted is
-      // already true, withhold the data entirely and return only the instruction — nothing left to
-      // act on means nothing left to tempt a repeat.
-      if (orderState.crossSellAttempted) {
+      // data anyway. So this mirrors generate_readback's own gate: once the attempt budget for THIS
+      // call is used up, withhold the data entirely and return only the instruction — nothing left
+      // to act on means nothing left to tempt a repeat.
+      //
+      // The budget is 2, not 1: a retailer who later says "dikhao kuch naya" ("show me something
+      // new") after the mandatory opening pitch is asking a genuine, different question — blocking
+      // that outright (the old behavior) left the model with no tool that could ever answer it,
+      // which is what produced the stuck-loop/fallback-text bug this comment replaces. Still bounded
+      // at 2, not unlimited, so a retailer asking repeatedly still gets redirected eventually instead
+      // of the model looping forever.
+      const CROSS_SELL_ATTEMPT_LIMIT = 2;
+      const attempts = orderState.crossSellAttemptCount ?? 0;
+      if (attempts >= CROSS_SELL_ATTEMPT_LIMIT) {
         return {
           orderState,
           result: {
             blocked: "cross_sell_already_attempted",
             message:
-              "You already made your cross-sell/upsell attempt this call. Don't call this again for any reason, including the retailer not taking anything from the first pitch — that's a fine, complete outcome. Move on to whatever they're asking for now (more items, the order summary, confirming).",
+              "You've already used both cross-sell/upsell attempts this call (the mandatory opening one, and the one later explicit ask). Don't call this again for any reason, including the retailer not taking anything from either pitch — that's a fine, complete outcome. Tell the retailer you don't have anything further to suggest right now, and move on to whatever they're actually asking for (more items, the order summary, confirming).",
           },
         };
       }
       const result = tools.getRecommendationCandidates(orderState, args.contextSku ?? null);
-      return { orderState: { ...orderState, crossSellAttempted: true }, result };
+      return { orderState: { ...orderState, crossSellAttempted: true, crossSellAttemptCount: attempts + 1 }, result };
     },
   },
   {
@@ -136,12 +145,12 @@ const toolDefs = [
   {
     name: "resolve_order_items",
     description:
-      "Preferred way to handle the retailer naming one or more products with quantities in one message — including replying to your own numbered product pitch. Pass ALL of them in one call as {query, quantityUnits} pairs, in the retailer's own words per item (don't resolve SKUs yourself first). The harness resolves and validates each independently and writes anything valid straight to the cart. Each item comes back labeled: resolved:true (already added to the cart, nothing more to do for it) or resolved:false with a reason — 'not_found'/'ambiguous' means ask the retailer to clarify that item's product name specifically; 'below_moq'/'exceeds_stock'/'unit_mismatch'/'invalid_quantity' means tell them the specific problem (e.g. availableStockUnits) and ask them to adjust the quantity, not the product name. Don't call find_products/check_stock/upsert_order_line yourself for items you're about to pass here — this replaces that one-at-a-time loop.",
+      "Preferred way to handle the retailer naming one or more products with quantities in one message — including replying to your own numbered product pitch. Pass ALL of them in one call as {query, quantityUnits} pairs, each query an English/Latin-script transliteration of the retailer's words for that item (don't resolve SKUs yourself first) — same reasoning as find_products: this is a plain substring match against a Latin-script catalog, not a language model, so a native-script query can silently come back wrong instead of failing cleanly. The harness resolves and validates each independently and writes anything valid straight to the cart. Each item comes back labeled: resolved:true (already added to the cart, nothing more to do for it) or resolved:false with a reason — 'not_found'/'ambiguous' means ask the retailer to clarify that item's product name specifically; 'below_moq'/'exceeds_stock'/'unit_mismatch'/'invalid_quantity' means tell them the specific problem (e.g. availableStockUnits) and ask them to adjust the quantity, not the product name. Don't call find_products/check_stock/upsert_order_line yourself for items you're about to pass here — this replaces that one-at-a-time loop.",
     schema: z.object({
       items: z
         .array(
           z.object({
-            query: z.string().describe("The retailer's own words for this product, e.g. 'Parachute 200 ml'"),
+            query: z.string().describe("English/Latin-script transliteration of the retailer's words for this product, e.g. 'Parachute 200 ml' — never native script"),
             quantityUnits: z.number().int().positive(),
           })
         )

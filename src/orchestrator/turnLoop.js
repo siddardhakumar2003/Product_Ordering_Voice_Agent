@@ -114,8 +114,14 @@ export async function handleTurn(callId, utterance, detectedLanguage = null) {
     if (hasComplaintKeyword(text)) logComplaint(state.retailerId, callId, text, state);
 
     // CS15 identity gate: the retailer's affirmative answer to the opening identity check unlocks
-    // purchase-history/recommendation tools for the rest of the call.
-    if (!state.identityVerified && turnIndex === 1 && isAffirmative(text)) {
+    // purchase-history/recommendation tools for the rest of the call. Deliberately not scoped to
+    // turnIndex === 1: a retailer's first reply is very often a question ("what do you have?")
+    // rather than a plain yes, and Rule 1 has the model re-ask the identity question on exactly that
+    // case — this check has to still be live on turn 2, 3, ... whenever that plain "yes" actually
+    // lands, or identityVerified could never become true for the rest of the call (confirmed live:
+    // every such call then hit repeated_tool_errors and force-escalated, since the model kept being
+    // blocked by this same guard with no way to ever clear it).
+    if (!state.identityVerified && isAffirmative(text)) {
       state.identityVerified = true;
     }
 

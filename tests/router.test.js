@@ -98,4 +98,23 @@ describe("keyword detectors", () => {
     expect(isNegative("nahi, cancel kar do")).toBe(true);
     expect(isAffirmative("nahi")).toBe(false);
   });
+
+  // Devanagari-script forms: Sarvam STT returns native-script text for Hindi/Hinglish speech far
+  // more often than romanized text in practice, so these have to match exactly as reliably as the
+  // romanized phrases above — this was a real gap (identity/confirmation gates silently never
+  // unlocking for a spoken "haan"/"theek hai" that came back as Devanagari instead of romanized).
+  it("isAffirmative / isNegative recognize Devanagari-script Hindi, not just romanized", () => {
+    expect(isAffirmative("हां")).toBe(true);
+    expect(isAffirmative("हांजी")).toBe(true);
+    expect(isAffirmative("जी हां")).toBe(true);
+    expect(isAffirmative("बिल्कुल")).toBe(true);
+    expect(isAffirmative("सही है")).toBe(true);
+    expect(isAffirmative("ठीक")).toBe(true);
+    expect(isAffirmative("अच्छा")).toBe(true);
+    expect(isAffirmative("चलेगा")).toBe(true);
+    expect(isAffirmative("कर दो")).toBe(true);
+    expect(isAffirmative("जी")).toBe(true); // standalone, same as romanized "ji" alone
+    expect(isNegative("मत करो")).toBe(true);
+    expect(isNegative("नहीं")).toBe(true);
+  });
 });

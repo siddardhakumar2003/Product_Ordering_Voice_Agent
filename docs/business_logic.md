@@ -396,20 +396,43 @@ enforced in `src/gateway/validators.js` independent of what the model wants
 to claim. Covered in full in the quantity/unit-handling discussion above;
 noted here for completeness since it's also a form of "no" in this flow.
 
+## Fixed bug: the identity gate could permanently lock a call out
+
+The opening identity check's `isAffirmative` branch used to be scoped to
+`turnIndex === 1` specifically — only the retailer's very first reply after
+the agent's opening line could ever flip `identityVerified` to `true`. Live
+calls showed why that's wrong: a retailer's first reply is very often a
+question ("what do you have?") rather than a plain yes, which Rule 1 handles
+by having the model re-ask the identity question — but since the code-side
+check never fired again on any later turn, `identityVerified` could never
+become `true` for the rest of that call no matter what the retailer said
+afterward, even a plain "yes" two turns later. Every identity-gated tool
+(`get_purchase_history`, `get_recommendation_candidates`, etc.) kept throwing
+for the whole remaining call, and since those throws counted toward
+`consecutiveToolErrors`, the call force-escalated after just 2 such attempts
+— reproduced on every single live test call during this build. Fixed by
+dropping the `turnIndex === 1` restriction (`turnLoop.js`): the affirmative
+check is now live on every turn until `identityVerified` actually becomes
+true. Paired with that, a `permission_denied` tool error (this exact guard)
+no longer counts toward `consecutiveToolErrors` at all (`llmClient.js`) —
+same reasoning as Rule 19's cross-sell gate below: the model being blocked
+by a guard it hasn't cleared yet is a routine, recoverable situation, not a
+sign anything is actually broken.
+
 ## Known gap: no deterministic branch for a negative identity response
 
 Every other "no" above either short-circuits in code or is at least named as
 an explicit routing trigger. One case isn't: the opening identity check
-("Am I speaking with Sharma Traders?") only has an `isAffirmative` branch
-(`turnLoop.js:102-104`) — there is no matching `isNegative` branch. If the
-retailer says "no, wrong number" at that exact point, nothing deterministic
-happens: `identityVerified` simply stays `false`, and the turn falls through
-to the model with no explicit instruction for this specific case. This is
-inconsistent with the rest of the design (nothing else safety-adjacent is
-left purely to model judgment) and is a reasonable next fix: add a matching
-deterministic branch (apologize, confirm this isn't the intended retailer,
-end the call or offer a callback) so identity-negative is handled with the
-same rigor as everything above it.
+("Am I speaking with Sharma Traders?") only has the `isAffirmative` branch
+above — there is no matching `isNegative` branch. If the retailer says "no,
+wrong number," nothing deterministic happens: `identityVerified` simply
+stays `false`, and the turn falls through to the model with no explicit
+instruction for this specific case. This is inconsistent with the rest of
+the design (nothing else safety-adjacent is left purely to model judgment)
+and is a reasonable next fix: add a matching deterministic branch
+(apologize, confirm this isn't the intended retailer, end the call or offer
+a callback) so identity-negative is handled with the same rigor as
+everything above it.
 
 # System Prompt Design: Situation → Decision, and Explicit Negatives
 
@@ -481,6 +504,7 @@ of what counts.
 | 17 | Want to pitch any recommendation | `get_recommendation_candidates` first (private, unranked) → decide shortlist (max 3) → `offer_recommendations` → only then speak; never narrate the raw candidate pool directly |
 | 18 | Presenting accepted `offer_recommendations` picks | State each one's pitch type (cross_sell/upsell/replenishment/new_product); don't pad the shortlist to 3 for its own sake |
 | 19 | `crossSellAttempted` still false, at least one line in the order, retailer seems done adding main items | Mandatory, not optional: call `get_recommendation_candidates` then `offer_recommendations` with up to 3 signal-based picks (cross-sell AND upsell) before the first `generate_readback` — enforced in code too, not just prompted (see below): the tool refuses and explains why if called first (`src/gateway/schema.js`) |
+| 19a | Later in the same call, after Rule 19's attempt, the retailer explicitly asks to see something else/new/different | Call `get_recommendation_candidates`/`offer_recommendations` again — a bounded second attempt, `crossSellAttemptCount` tracks it (code-enforced, max 2 per call) — never a third time for any reason |
 | 20 | `confirmed` is true | Call `create_order` now, this same turn — don't ask again |
 | 20a | `orderPlaced` is already true (this turn or an earlier one) | Never call `generate_readback` or `create_order` again for the rest of this call — report the already-known result and continue normally. (Mostly a backstop now — see "Rule 20/20a is mostly a backstop now" below: the common "yes" path never reaches the model at all.) |
 | 21 | Just called `generate_readback`, `confirmed` still false | Say the readback text and end the turn — never retry `create_order` this turn (`not_confirmed` is expected) |
@@ -525,6 +549,79 @@ outcome (a valid result per Rule 18) never touches `crossSellOffered` at
 all — without the separate flag, the gate couldn't tell "never looked"
 apart from "looked, nothing fit," and would either block forever or not
 block at all.
+
+### Fixed bug: no tool could ever answer a later "show me something new"
+
+`get_recommendation_candidates` originally blocked outright after exactly
+one call per call (Rule 19's mandatory pre-readback attempt). Live calls
+showed the failure mode this caused: a retailer who, later in the same
+call, explicitly asked to see a different/new product (a genuine, separate
+question from the earlier pitch) got the hard block too — there was no
+other tool that could answer it (`find_products` only resolves a product
+the retailer *names*; a vague "something new" query returns nothing). The
+model retried the blocked tool past the stuck-loop limit, and the harness's
+own forced-clarification fallback then returned a generic "let's move on,
+confirm or add something?" line that ignored the retailer's actual question
+entirely — reproduced identically across a live test call.
+
+Fixed by replacing the one-shot block with a 2-attempt budget
+(`orderState.crossSellAttemptCount`, enforced in `src/gateway/schema.js`):
+one for Rule 19's mandatory attempt, one more reserved for exactly this
+later, explicit ask (Rule 19a) — still bounded, so a third call is blocked
+the same way the second used to be. `buildForcedClarification`
+(`src/orchestrator/llmClient.js`) also now distinguishes a stuck call that
+was genuinely blocked (both attempts used — "I don't have anything further
+to suggest right now") from one that wasn't (the older generic redirect),
+since the two situations call for different lines.
+
+### Fixed bug: the "already added" nudge presupposed a readback that wasn't reachable yet
+
+Same stuck-loop class of bug, different tool: when `resolve_order_items` gets
+called repeatedly for items that are already fully resolved and in the cart
+— the model double-checking, not a real problem — `buildForcedClarification`
+returned a fixed nudge ("would you like to hear the order summary to
+confirm, or add anything else?"), regardless of whether `crossSellAttempted`
+was true yet. Live calls showed the broken case: a retailer who places their
+first items right after asking "what do you have" (never having signaled
+"done adding items," so Rule 19's mandatory cross-sell attempt hasn't fired)
+hit this exact nudge — but `generate_readback` itself still refuses until
+that attempt happens, so "would you like the summary" was offering a step
+the model couldn't actually take. A retailer saying "yes" to it just sent
+the model into another block it then had to recover from, instead of
+smoothly reaching readback. Fixed by having `buildForcedClarification` take
+`crossSellAttempted` as an argument and ask about adding anything else
+instead when it's still false — that phrasing maps cleanly onto Rule 19's
+own trigger ("retailer signals they're done adding items"), so an
+affirmative answer correctly leads into cross-sell next rather than a
+second stuck loop. The original wording is kept, unchanged, for the case
+where `crossSellAttempted` is already true (readback really is one step
+away then).
+
+### Fixed bug: Devanagari-script tool arguments silently mismatched the catalog
+
+`find_products`/`resolve_order_items` do a plain substring match against
+the product catalog (`src/gateway/tools.js`'s `findProducts`), which is
+stored entirely in Latin script (brand, product name, pack size). Their
+tool descriptions originally told the model to pass "the retailer's own
+words" for the `query` argument — words the model usually generates in
+Hindi/Devanagari script when the call itself is in Hindi, since that's the
+natural way to write Hindi. A Devanagari query doesn't fail cleanly against
+a Latin-script catalog: none of its characters substring-match any product
+field, but short leftover numeral terms (e.g. "1" in "सफोला गोल्ड 1
+लीटर") can still coincidentally match unrelated products on their own,
+since the scorer treats every matching term as a positive signal regardless
+of script. Live calls showed the result: a query like "सफोला एडिबल ऑयल 1
+लीटर" scored two products — by shared digit alone, not by brand or name —
+and came back looking like a legitimate "ambiguous" result for the wrong
+reason, instead of a clean failure the model could recognize and recover
+from. Fixed by requiring `query` to always be an English/Latin-script
+transliteration (sound, not meaning) in both tools' descriptions
+(`src/gateway/schema.js`) and the rulebook (Rule 6a, `src/orchestrator/
+prompts.js`) — verified live: the same retailer phrase now resolves to the
+correct genuine ambiguity (Saffola Gold vs. Saffola Active, both real 1
+litre SKUs) instead of a spurious digit-coincidence match. This only
+affects tool arguments — spoken replies to the retailer are unaffected and
+stay in whatever natural, colloquial language/script the call is using.
 
 This refusal is deliberately returned as a normal tool result, not a thrown
 error: the gateway's generic tool-error path increments

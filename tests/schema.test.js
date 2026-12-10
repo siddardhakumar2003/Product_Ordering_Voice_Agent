@@ -38,4 +38,24 @@ describe("get_recommendation_candidates + offer_recommendations (CS14 — at mos
     expect(second.result.accepted).toEqual([]);
     expect(second.result.rejected[0]).toMatchObject({ skuId: "P006", why: "already_in_cart_or_already_offered" });
   });
+
+  // Regression test: get_recommendation_candidates used to block outright after exactly one call,
+  // which left no tool able to answer a retailer who, LATER in the same call, explicitly asked to
+  // see something else/new/different (the mandatory pre-readback pitch had already used the only
+  // attempt). The budget is now 2 — one for that mandatory attempt, one more for a genuine later ask
+  // — still bounded, so a third call is blocked the same way the second used to be.
+  it("get_recommendation_candidates allows a second attempt, but blocks a third, within the same call", () => {
+    const state = verifiedCall();
+    const first = runTool("get_recommendation_candidates", state, {});
+    expect(first.result.blocked).toBeUndefined();
+    expect(first.orderState.crossSellAttemptCount).toBe(1);
+
+    const second = runTool("get_recommendation_candidates", first.orderState, {});
+    expect(second.result.blocked).toBeUndefined();
+    expect(second.orderState.crossSellAttemptCount).toBe(2);
+
+    const third = runTool("get_recommendation_candidates", second.orderState, {});
+    expect(third.result.blocked).toBe("cross_sell_already_attempted");
+    expect(third.orderState.crossSellAttemptCount).toBe(2);
+  });
 });

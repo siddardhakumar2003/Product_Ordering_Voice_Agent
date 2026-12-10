@@ -154,6 +154,19 @@ export function useCallSocket() {
     try {
       const { MicVAD } = await import("@ricky0123/vad-web");
       const vad = await MicVAD.new({
+        // vad-web's own worklet + ONNX model are fetched as plain binary/worker
+        // files, so they're served locally from public/vad/ with no issue.
+        // onnxruntime-web's wasm runtime is different: it loads its .mjs glue file
+        // via a genuine `import()` at runtime, and Vite's dev server refuses to
+        // serve *any* .mjs/.js under public/ through an import ("This file is in
+        // /public and will be copied as-is... should not be imported from source
+        // code") — that's a dev-server rule, not something onnxWASMBasePath can
+        // route around locally. Pointing it at a CDN build of the exact installed
+        // onnxruntime-web version sidesteps Vite's dev server for that request
+        // entirely (see vite.config.js for why vad-web/onnxruntime-web themselves
+        // must NOT be excluded from pre-bundling).
+        baseAssetPath: "/vad/",
+        onnxWASMBasePath: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/",
         onSpeechEnd: (audioFloat32) => {
           if (wsRef.current?.readyState === WebSocket.OPEN) {
             wsRef.current.send(float32ToPcm16(audioFloat32));

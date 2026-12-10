@@ -26,9 +26,32 @@ const NOTICE_SHORT_CIRCUITS = new Set(["do_not_call", "escalate_to_human"]);
 export function registerCallWs(app) {
   app.get("/ws/call", { websocket: true }, (socket, req) => {
     let callId = null;
+    // handleTurn reads the session via getSession(callId), mutates a local copy through the turn,
+    // then writes it back via setSession at the end — so two turns for the SAME call running
+    // concurrently (the second starting before the first's setSession has happened) race: whichever
+    // finishes last wins, silently discarding whatever the other one added to the cart. A single
+    // WS 'message' listener being `async` does NOT serialize this on its own — Node fires the next
+    // 'message' event as soon as a frame arrives, whether or not the previous handler's promise has
+    // resolved. Text turns rarely trigger this (a human waits for the reply before typing again),
+    // but voice can: the browser's VAD can emit two utterance segments close together (e.g. a short
+    // mid-sentence pause it reads as end-of-speech), sending two binary frames before the first's
+    // STT+LLM round trip finishes. This queue forces every turn for this connection to run strictly
+    // one at a time, in arrival order, regardless of source.
+    let turnQueue = Promise.resolve();
 
     const send = (payload) => socket.send(JSON.stringify(payload));
     const sendAudio = (buffer) => socket.send(buffer, { binary: true });
+
+    /** Chains `task` onto the per-connection turn queue so it never overlaps a turn already in
+     * flight; errors are reported the same way the old per-message try/catch did, and don't break
+     * the chain for turns queued after it. */
+    function enqueueTurn(task) {
+      turnQueue = turnQueue.then(task, task).catch((err) => {
+        req.log.error(err);
+        send({ type: "error", message: err.message });
+      });
+      return turnQueue;
+    }
 
     /** Shared by the text-turn path and the voice path once STT has produced text. */
     async function runTurnAndRespond(retailerText, detectedLanguage, { speak = false, sttMs } = {}) {
@@ -77,14 +100,11 @@ export function registerCallWs(app) {
       await runTurnAndRespond(text, fromSarvamLanguageCode(languageCode), { speak: true, sttMs });
     }
 
-    socket.on("message", async (raw, isBinary) => {
+    socket.on("message", (raw, isBinary) => {
       if (isBinary) {
-        try {
-          await handleAudioFrame(raw);
-        } catch (err) {
-          req.log.error(err);
-          send({ type: "error", message: err.message });
-        }
+        // Queued, not awaited directly: see turnQueue above — this is what stops a second VAD
+        // segment arriving mid-turn from racing handleTurn against itself for the same call.
+        enqueueTurn(() => handleAudioFrame(raw));
         return;
       }
 
@@ -110,7 +130,9 @@ export function registerCallWs(app) {
         }
 
         if (msg.type === "text_turn") {
-          await runTurnAndRespond(msg.text, msg.detectedLanguage ?? null, { speak: false });
+          // Same queue as the voice path — a rapid double-send from the text box (or a text turn
+          // typed while a queued voice turn is still processing) gets the same protection.
+          enqueueTurn(() => runTurnAndRespond(msg.text, msg.detectedLanguage ?? null, { speak: false }));
           return;
         }
 
